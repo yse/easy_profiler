@@ -2,15 +2,14 @@
 """Print one version's section of CHANGELOG.md.
 
 The release workflow uses this to build the GitHub release body, so nobody
-copies the changelog by hand. It also serves as the release-day gate: a section
-that is missing, empty or still marked Unreleased exits non-zero.
+copies the changelog by hand. The section must be present and nonempty.
+On a release tag, its heading must also contain a valid calendar date.
 """
 
 import argparse
+from datetime import date
 import re
 import sys
-
-UNRELEASED = "unreleased"
 
 
 def find_section(text, version):
@@ -29,6 +28,17 @@ def find_section(text, version):
     return text[match.end():end].strip("\n"), (match.group("rest") or "").strip()
 
 
+def has_release_date(heading_rest):
+    match = re.fullmatch(r"[-—]\s+([0-9]{4}-[0-9]{2}-[0-9]{2})", heading_rest)
+    if not match:
+        return False
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="version to extract, for example 3.0.0")
@@ -36,7 +46,7 @@ def main(argv=None):
     parser.add_argument(
         "--require-released",
         action="store_true",
-        help="fail when the heading is still marked Unreleased (use on a tag)",
+        help="require a YYYY-MM-DD release date in the heading (use on a tag)",
     )
     args = parser.parse_args(argv)
 
@@ -56,10 +66,9 @@ def main(argv=None):
         )
         return 1
 
-    if args.require_released and UNRELEASED in heading_rest.lower():
+    if args.require_released and not has_release_date(heading_rest):
         print(
-            "the '## {}' heading is still marked Unreleased; date it before "
-            "tagging".format(args.version),
+            "expected '## {} — YYYY-MM-DD' with a valid release date".format(args.version),
             file=sys.stderr,
         )
         return 1

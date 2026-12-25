@@ -105,6 +105,17 @@ class MainTest(unittest.TestCase):
     def test_dated_section_passes_when_a_release_is_required(self):
         self.assertEqual(self.run_main(SAMPLE, "3.0.0", "--require-released"), 0)
 
+    def test_release_heading_accepts_a_leap_day(self):
+        text = "## 3.0.0 — 2024-02-29\n\n- Shipped work.\n"
+        self.assertEqual(self.run_main(text, "3.0.0", "--require-released"), 0)
+
+    def test_release_heading_needs_a_full_calendar_date(self):
+        for suffix in ("", " — TBD", " — 2025-02-29", " — 2025-2-01",
+                       " — 20250201", " — 2025-02-01 draft"):
+            with self.subTest(suffix=suffix):
+                text = "## 3.0.0{}\n\n- Shipped work.\n".format(suffix)
+                self.assertEqual(self.run_main(text, "3.0.0", "--require-released"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
