@@ -641,20 +641,32 @@ TEST_CASE("A context-switch-only trace survives a re-save", "[writer][format][cs
     REQUIRE(source.blocksRead == 3);
     REQUIRE(source.threadedTrees.size() == 1);
     REQUIRE(source.threadedTrees.begin()->second.children.empty());
-    REQUIRE(source.threadedTrees.begin()->second.sync.size() == 3);
+    const auto& switches = source.threadedTrees.begin()->second.sync;
+    REQUIRE(switches.size() == 3);
 
-    easy_test::TempFile file("writer_cswitch_resave");
-    std::string log;
-    REQUIRE(resave(source, file.path(), log,
-                   source.beginEndTime.beginTime, source.beginEndTime.endTime) == 3);
-    REQUIRE(log.empty());
+    const auto checkSlice = [&](profiler::timestamp_t begin, profiler::block_index_t expected)
+    {
+        CAPTURE(begin, expected);
+        easy_test::TempFile file("writer_cswitch_resave");
+        std::string log;
+        REQUIRE(resave(source, file.path(), log, begin, source.beginEndTime.endTime) == expected);
+        REQUIRE(log.empty());
 
-    LoadedProfile reloaded;
-    easy_test::loadProfile(file.path(), reloaded);
-    REQUIRE(reloaded.readerLog.empty());
-    REQUIRE(reloaded.blocksRead == 3);
-    REQUIRE(reloaded.threadedTrees.size() == 1);
-    REQUIRE(reloaded.threadedTrees.begin()->second.sync.size() == 3);
+        LoadedProfile reloaded;
+        easy_test::loadProfile(file.path(), reloaded);
+        CAPTURE(reloaded.readerLog);
+        REQUIRE(reloaded.readerLog.empty());
+        REQUIRE(reloaded.blocksRead == expected);
+        REQUIRE(reloaded.threadedTrees.size() == 1);
+        REQUIRE(reloaded.threadedTrees.begin()->second.sync.size() == expected);
+    };
+
+    checkSlice(source.beginEndTime.beginTime, 3);
+    // The switches are instantaneous. The one at the slice start is included.
+    const auto second = source.blocks[switches[1]].cs->begin();
+    checkSlice(second - 1, 2);
+    checkSlice(second, 2);
+    checkSlice(second + 1, 1);
 }
 #endif
 

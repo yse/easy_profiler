@@ -1011,9 +1011,7 @@ uint32_t ProfileManager::dumpBlocksToStream(std::ostream& _outputStream, bool _l
                 // leaving the CPU and the thread coming back. Filtering whole
                 // lines by timestamp would orphan one half and silently lose the
                 // interval, so clamp intervals to the capture window instead and
-                // discard only those lying entirely outside it. Events that stay
-                // are guaranteed to end after m_beginTime, which is what the
-                // reader counts, so the header block count still matches.
+                // discard only those lying entirely outside it.
                 if (timestamp > endtime)
                 {
                     // Came back after the capture ended: close the wait at the

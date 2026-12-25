@@ -1382,7 +1382,7 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                 unaligned_store64(data + sizeof(t_begin), t_end);
             }
 
-            if (t_end > begin_time)
+            if (t_end >= begin_time)
             {
                 if (t_begin < begin_time)
                 {
