@@ -76,7 +76,7 @@ For linking with easy_profiler you can specify path to library.
 
 ### If using CMake
 
-If you are using CMake, point `CMAKE_PREFIX_PATH` at the installation prefix (or its `lib/cmake/easy_profiler` directory), call `find_package(easy_profiler CONFIG REQUIRED)`, and link the namespaced target `easy_profiler::easy_profiler`. The legacy `easy_profiler` target remains available for compatibility.
+If you are using CMake, point `CMAKE_PREFIX_PATH` at the installation prefix (or its `lib/cmake/easy_profiler` directory), call `find_package(easy_profiler CONFIG REQUIRED)`, and link the namespaced target `easy_profiler::easy_profiler`. The legacy `easy_profiler` target still works for linking and for locating the binary with `$<TARGET_FILE:easy_profiler>`.
 
 Example:
 ``` cmake
@@ -258,31 +258,32 @@ attribute and `tar` does not propagate one.
 Releases carry prebuilt GUI bundles for Linux x86_64
 (`easy_profiler_gui-<version>-linux-x86_64.tar.gz`, run `./run.sh`) and
 Windows x64 (`easy_profiler_gui-<version>-windows-x86_64.zip`, run
-`profiler_gui.exe`); a release's asset list says which of them it carries.
-Each bundles the Qt 6 release that was current when it was built, from the
-official open-source packages, under the LGPL v3; `licenses/QT_NOTICE.md`
-inside it names the exact version, and `licenses/THIRD-PARTY-NOTICES.md`
+`profiler_gui.exe`). Check the asset list for the bundles in each release.
+Each bundle includes an official open-source Qt 6 build under the LGPL v3.
+`licenses/QT_NOTICE.md` names the exact version, and `licenses/THIRD-PARTY-NOTICES.md`
 attributes the code Qt itself embeds.
 
 Where there is no bundle, macOS among them, build the GUI from source as
-described below, with any Qt 6 at or above the floor given there. No Qt
-version is pinned anywhere in this project; the GUI has been built unmodified
-against every Qt 6 release tried, from 6.4.2 to 6.12.0.
+described below. CI builds the GUI and runs its self-test with the Qt 6.4.2
+packages from Ubuntu 24.04.
 
 # Build
 
 ## Prerequisites
 
-* CMake 3.0 or higher
+* CMake 3.5 or higher for the core library
 * Compiler with c++11 support
   * for Unix systems: compiler with `thread_local` support is **highly recommended**: _GCC >=4.8_, _Clang >=3.3_
 
+Tests are off by default. To run them, configure with `-DBUILD_TESTING=ON`
+and a C++17 compiler. Install Catch2 3.x locally or use CMake 3.14 or newer
+to fetch it. See [the test instructions](tests/README.md) for offline builds.
+
 Additional requirements for the GUI:
-* Qt 6 with the `Qt5Compat` and `Svg` modules. Every toolbar icon is an SVG
-  resource, so without the Qt SVG plugin the toolbars come up empty. In the
-  official Qt packages, Svg is part of the base install and `Qt5Compat` is the
-  one module to add; on Debian and Ubuntu it is
-  `qt6-base-dev qt6-base-dev-tools qt6-5compat-dev qt6-svg-dev`.
+
+* A C++17 compiler and Qt 6 with Widgets and Svg. The SVG plugins render the
+  toolbar icons. On Debian and Ubuntu install
+  `qt6-base-dev qt6-base-dev-tools qt6-svg-dev`.
 * On macOS, **Qt 6.9.2 or newer**. Earlier Qt 6 releases link `-framework AGL`,
   which Apple removed from the macOS 26 SDK
   ([QTBUG-137687](https://bugreports.qt.io/browse/QTBUG-137687)). The fix is
@@ -315,8 +316,8 @@ For a universal binary, add
 To build the GUI as well, point `CMAKE_PREFIX_PATH` at a Qt 6.9.2 or newer
 installation - 6.9.2 is the oldest one that links on a current macOS SDK, for
 the AGL reason given under Prerequisites. Homebrew's current Qt qualifies:
-`brew install qtbase qtsvg qt5compat`, then configure with
-`-DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix qtsvg);$(brew --prefix qt5compat)"`.
+`brew install qtbase qtsvg`, then configure with
+`-DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix qtsvg)"`.
 
 ## Windows
 
@@ -334,13 +335,11 @@ $ cmake -DCMAKE_PREFIX_PATH="C:\Qt\<version>\msvc2022_64\lib\cmake" .. -G "Visua
 ```
 
 ### Way 2
-Create system variable "Qt6Widgets_DIR" and set it's value to "[path-to-Qt6-binaries]\lib\cmake\Qt6Widgets".
-For example, "C:\Qt\<version>\msvc2022_64\lib\cmake\Qt6Widgets".
-And then run cmake generator as follows:
+Set the `CMAKE_PREFIX_PATH` environment variable to your Qt installation,
+for example `C:\Qt\<version>\msvc2022_64`. Then run the generator:
+
 ```batch
-$ mkdir build
-$ cd build
-$ cmake .. -G "Visual Studio 17 2022" -A x64
+$ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 ```
 
 ## QNX

@@ -32,6 +32,14 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
 
 ### Fixed
 
+- A saved selection can start exactly on an instantaneous context switch
+  without making the file unreadable.
+- Dumping while a parent block is open no longer carries its closed children
+  into the next capture ([#148](https://github.com/yse/easy_profiler/issues/148)).
+- The chunk size checks now support four-byte alignment
+  ([#202](https://github.com/yse/easy_profiler/issues/202)).
+- The GUI no longer tries to open `--self-test` as a profile. This could
+  leave the self-test waiting for someone to dismiss a warning.
 - On Windows a second process could bind the profiler's port while it was
   actively listened on. `EasySocket` set `SO_REUSEADDR` on every socket, and on
   Windows that option permits binding a port another socket holds, so two
@@ -83,6 +91,11 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
 
 ### Tooling and quality
 
+- Standalone builds only require Catch2 when `BUILD_TESTING=ON`. Installed
+  CMake packages provide both `easy_profiler::easy_profiler` and the legacy
+  `easy_profiler` target, including support for `TARGET_FILE`.
+- The GUI uses Qt 6 Widgets and Svg without Qt5Compat. CI runs its self-test
+  with the distribution packages on Ubuntu 24.04.
 - Added CMake presets, package-consumer tests, Bazel/Bzlmod support, fuzzing,
   sanitizers, LLVM branch coverage, and an uploaded HTML coverage report.
 - Removed the obsolete `EASY_OPTION_TRUNCATE_RUNTIME_NAMES` and
@@ -93,9 +106,8 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
   for Linux and Windows. Artifacts are verified by building a consumer against
   the unpacked package and running the package's own tools from it, on a runner
   that did not build it. See `RELEASING.md`.
-- The GUI bundles are built against whatever Qt 6 release is current when the
-  pipeline runs, from the official open-source packages; no Qt version is
-  written into the pipeline. A bundle carries that Qt under the LGPL v3,
+- Each GUI bundle uses an official open-source Qt 6 package available for
+  its platform. The bundle carries that Qt under the LGPL v3,
   names it in `licenses/QT_NOTICE.md`, and ships the third-party notices for
   the code Qt embeds, generated at bundle time from that Qt's own SPDX SBOM by
   `scripts/qt_notices.py`.
@@ -121,10 +133,3 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
   with Qt 6.9.2 or newer. The fix is also in Qt 6.8.4, but the 6.8 line has no
   open-source binary packages past 6.8.3. That is a floor on macOS only, and
   the only Qt version constraint the project has.
-- Release 3.0.0 ships a prebuilt GUI for Linux x86_64 only. The Windows and
-  macOS GUI build from source; neither has shipped as a binary before. The
-  Windows packaging is written but has not run yet. Its pipeline job takes the
-  newest Windows Qt that `aqtinstall` can install, which lags the current
-  release: from Qt 6.11 the Windows packages sit in a per-compiler folder that
-  `aqtinstall` 3.3.0 does not read, so the job resolves 6.10.3 until an
-  `aqtinstall` that does is released. `RELEASING.md` has the detail.
