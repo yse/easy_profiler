@@ -1,25 +1,15 @@
-#set(CMAKE_PREFIX_PATH f:/qt/5.5/5.6/msvc2013_64/lib/cmake)
-
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-# Without this a release job that lost its Qt would quietly produce a package
-# with no GUI in it and still succeed.
+# Toolbar icons require the SVG plugins at runtime.
 if (EASY_PROFILER_REQUIRE_GUI)
-    set(_easy_qt_requirement REQUIRED)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 else ()
-    set(_easy_qt_requirement "")
+    find_package(Qt6 QUIET COMPONENTS Widgets Svg)
 endif ()
 
-find_package(Qt6Widgets ${_easy_qt_requirement})
-find_package(Qt6Core5Compat ${_easy_qt_requirement})
-# Only loaded as a plugin at run time, but the GUI is unusable without it: the
-# toolbar icons are SVG. Finding it here makes a broken Qt install fail now.
-find_package(Qt6Svg ${_easy_qt_requirement})
-unset(_easy_qt_requirement)
-
-if (Qt6Widgets_FOUND)
+if (Qt6_FOUND)
     message(STATUS "Using Qt v${Qt6Widgets_VERSION}")
     if (NOT("${CMAKE_BUILD_TYPE}" STREQUAL "Debug") AND WIN32)
         set(APPLICATION_PLATFORM WIN32)
@@ -83,7 +73,7 @@ if (Qt6Widgets_FOUND)
         resources.qrc
         resources.rc
     )
-    target_link_libraries(profiler_gui Qt6::Widgets Qt6::Core5Compat easy_profiler)
+    target_link_libraries(profiler_gui Qt6::Widgets easy_profiler)
     if (WIN32)
         target_compile_definitions(profiler_gui PRIVATE -D_WIN32_WINNT=0x0600)
     endif ()
@@ -101,6 +91,6 @@ if (Qt6Widgets_FOUND)
 
     set_property(TARGET profiler_gui PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
 else ()
-    message(STATUS "INFO\n\n\tQt6 not found! Generating EasyProfiler projects without GUI.\n")
+    message(STATUS "Qt 6 Widgets or Svg missing. Building without the GUI.")
 endif ()
 
