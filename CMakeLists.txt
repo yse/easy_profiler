@@ -20,6 +20,7 @@ else ()
 endif ()
 
 if (EASY_PROFILER_TOP_LEVEL)
+    option(BUILD_TESTING "Build the easy_profiler tests" OFF)
     include(CTest)
 endif ()
 

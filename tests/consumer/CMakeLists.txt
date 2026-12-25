@@ -17,6 +17,13 @@ set_target_properties(easy_profiler_install_consumer PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 
+# Consumers also use the v2.1 target name to copy the installed binary.
+add_custom_command(TARGET easy_profiler_install_consumer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E compare_files
+        $<TARGET_FILE:easy_profiler> $<TARGET_FILE:easy_profiler::easy_profiler>
+    VERBATIM
+)
+
 # Windows does not use an executable RPATH. Put the imported runtime next to
 # the smoke-test executable so the shared-library configuration can run too.
 if (WIN32)

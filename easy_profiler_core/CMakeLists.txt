@@ -334,6 +334,14 @@ install(
     DESTINATION "${config_install_dir}"
 )
 
+# The v2.1 name must also support $<TARGET_FILE:easy_profiler>. CMake before
+# 3.18 cannot alias a directory-scoped imported target.
+install(
+    EXPORT "${targets_export_name}"
+    FILE "${PROJECT_NAME}LegacyTargets.cmake"
+    DESTINATION "${config_install_dir}"
+)
+
 # A shared build keeps its debug info in the linker PDB, a static one in the
 # compiler PDB. Neither is produced by other toolchains, hence OPTIONAL.
 if (MSVC)

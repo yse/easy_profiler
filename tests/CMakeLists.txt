@@ -15,9 +15,9 @@ set(EASY_TESTS_CATCH2_VERSION "v3.7.1" CACHE STRING "Catch2 tag for FetchContent
 find_package(Catch2 3 QUIET)
 
 if (NOT Catch2_FOUND)
-    if (CMAKE_VERSION VERSION_LESS 3.11)
+    if (CMAKE_VERSION VERSION_LESS 3.14)
         message(FATAL_ERROR
-            "Catch2 3.x was not found. CMake 3.11+ is required to fetch it; "
+            "Catch2 3.x was not found. CMake 3.14+ is required to fetch it; "
             "install Catch2 or configure with a newer CMake.")
     endif ()
 
