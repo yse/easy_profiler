@@ -431,10 +431,10 @@ struct get_aligned_size {
 
 static_assert(get_aligned_size<EASY_ALIGN_SIZE - 3>::Size == EASY_ALIGN_SIZE, "wrong get_aligned_size");
 static_assert(get_aligned_size<2 * EASY_ALIGN_SIZE - 3>::Size == 2 * EASY_ALIGN_SIZE, "wrong get_aligned_size");
-static_assert(get_aligned_size<65530>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
-static_assert(get_aligned_size<65526>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
+// At the last representable multiple, rounding up must not wrap to zero.
+static_assert(get_aligned_size<65536 - EASY_ALIGN_SIZE - 1>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
 static_assert(get_aligned_size<65536 - EASY_ALIGN_SIZE>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
-static_assert(get_aligned_size<65536 + 3 - EASY_ALIGN_SIZE * 2>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
+static_assert(get_aligned_size<65535>::Size == 65536 - EASY_ALIGN_SIZE, "wrong get_aligned_size");
 
 //////////////////////////////////////////////////////////////////////////
 
