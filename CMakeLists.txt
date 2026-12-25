@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.5...${CMAKE_VERSION})
 
 # The VERSION file is the only place the product version is written. Bazel
 # cannot read it, so version.bzl repeats it and a test compares the two.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" EASY_PRODUCT_VERSION_STRING LIMIT_COUNT 1)
 if (NOT EASY_PRODUCT_VERSION_STRING MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
     message(FATAL_ERROR
