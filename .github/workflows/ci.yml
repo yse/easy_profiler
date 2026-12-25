@@ -23,6 +23,7 @@ jobs:
         include:
           - name: Linux GCC static
             os: ubuntu-24.04
+            gui: true
             shared: "OFF"
             compiler_arg: -DCMAKE_CXX_COMPILER=g++
             log: "ON"
@@ -59,11 +60,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install Ubuntu's Qt for the GUI self-test
+        if: matrix.gui
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev qt6-base-dev-tools qt6-svg-dev libgl1-mesa-dev
+          qtpaths6 --query QT_VERSION
       - name: Configure
         shell: bash
         run: >-
           cmake -S . -B build/ci
-          -DEASY_PROFILER_NO_GUI=ON
+          ${{ matrix.gui && '-DEASY_PROFILER_REQUIRE_GUI=ON' || '-DEASY_PROFILER_NO_GUI=ON' }}
           -DEASY_PROFILER_NO_SAMPLES=ON
           -DBUILD_TESTING=ON
           -DBUILD_SHARED_LIBS=${{ matrix.shared }}

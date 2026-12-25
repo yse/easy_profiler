@@ -31,6 +31,10 @@ build, install Catch2 3.x or provide an existing source checkout:
 cmake --preset dev -DFETCHCONTENT_SOURCE_DIR_CATCH2=/path/to/Catch2
 ```
 
+To include the GUI self-test, configure a separate build with
+`-DBUILD_TESTING=ON -DEASY_PROFILER_REQUIRE_GUI=ON` and Qt 6 Widgets and Svg.
+Build it and run `ctest --test-dir <build-dir> -L gui --output-on-failure`.
+
 ## Test layers
 
 | Target or CTest label | Contract |
@@ -43,6 +47,7 @@ cmake --preset dev -DFETCHCONTENT_SOURCE_DIR_CATCH2=/path/to/Catch2
 | `easy_profiler_regression_tests` / `regression` | permanent coverage for defects fixed during the revival |
 | `easy_profiler_disabled_tests` / `disabled` | headers and API with `DISABLE_EASY_PROFILER` |
 | `package` | installed-package and `add_subdirectory` consumers, both compiled as C++11 |
+| `gui` | offscreen startup, SVG support and toolbar icons when the GUI is built |
 | `fuzz` | deterministic libFuzzer smoke run for the profile reader |
 | `scripts` | the Python behind the release pipeline and the coverage gate: the changelog extractor, the Qt notices generator against verbatim excerpts of real Qt SBOMs (`qt_notices/`), and the Windows Qt resolver against a stand-in `aqt` (`support/fake_aqt`); registered when a Python 3 interpreter is found |
 

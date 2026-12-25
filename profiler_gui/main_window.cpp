@@ -62,7 +62,6 @@
 #include <stdlib.h>
 
 #include <QApplication>
-#include <QCoreApplication>
 #include <QDebug>
 
 #include <QAction>
@@ -136,7 +135,10 @@ QStringList availableEncodings()
     // Older Qt can enumerate only its built-in encodings.
     QStringList names;
     for (int i = 0; i <= QStringConverter::LastEncoding; ++i)
-        names.append(QString::fromLatin1(QStringConverter::nameForEncoding(static_cast<QStringConverter::Encoding>(i))));
+    {
+        const auto encoding = static_cast<QStringConverter::Encoding>(i);
+        names.append(QString::fromLatin1(QStringConverter::nameForEncoding(encoding)));
+    }
     return names;
 #endif
 }
@@ -346,7 +348,8 @@ void MainWindow::configureSizes()
     w.hide();
 }
 
-MainWindow::MainWindow() : Parent(), m_theme("default"), m_lastAddress("localhost"), m_lastPort(profiler::DEFAULT_PORT)
+MainWindow::MainWindow(const QString& profilePath)
+    : Parent(), m_theme("default"), m_lastAddress("localhost"), m_lastPort(profiler::DEFAULT_PORT)
 {
     { QIcon icon(":/images/logo"); if (!icon.isNull()) QApplication::setWindowIcon(icon); }
 
@@ -997,11 +1000,8 @@ MainWindow::MainWindow() : Parent(), m_theme("default"), m_lastAddress("localhos
 
     loadGeometry();
 
-    if(QCoreApplication::arguments().size() > 1)
-    {
-        auto opened_filename = QCoreApplication::arguments().at(1);
-        loadFile(opened_filename);
-    }
+    if (!profilePath.isEmpty())
+        loadFile(profilePath);
 
     using profiler_gui::GlobalSignals;
     connect(&EASY_GLOBALS.events, &GlobalSignals::blockStatusChanged, this, &This::onBlockStatusChange);

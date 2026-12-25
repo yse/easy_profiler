@@ -50,7 +50,6 @@
 
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <QAction>
 #include <QApplication>
 #include <QIcon>
@@ -144,9 +143,16 @@ int runSelfTest()
     if (problem.isEmpty())
     {
         MainWindow window;
-        window.show();
-        QApplication::processEvents();
-        problem = checkMainWindow(window);
+        if (QApplication::activeModalWidget())
+        {
+            problem = QStringLiteral("a modal dialog blocked startup");
+        }
+        else
+        {
+            window.show();
+            QApplication::processEvents();
+            problem = checkMainWindow(window);
+        }
     }
 
     if (!problem.isEmpty())
@@ -157,18 +163,6 @@ int runSelfTest()
 
     std::fprintf(stdout, "profiler_gui self-test passed\n");
     return 0;
-}
-
-bool hasSelfTestFlag(int argc, char** argv)
-{
-    for (int i = 1; i < argc; ++i)
-    {
-        if (argv[i] != nullptr && std::strcmp(argv[i], "--self-test") == 0)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 } // namespace
@@ -186,12 +180,13 @@ int main(int argc, char **argv)
     // Instanciate easy globals after QApplication to allow creation of global fonts, and on the main thread to avoid data races
     profiler_gui::Globals::instance();
 
-    if (hasSelfTestFlag(argc, argv))
+    const auto arguments = QApplication::arguments();
+    if (arguments.contains(QStringLiteral("--self-test")))
     {
         return runSelfTest();
     }
 
-    MainWindow window;
+    MainWindow window(arguments.value(1));
     window.show();
 
     return app.exec();

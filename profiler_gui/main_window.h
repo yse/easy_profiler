@@ -166,7 +166,7 @@ protected:
 
 public:
 
-    explicit MainWindow();
+    explicit MainWindow(const QString& profilePath = {});
     ~MainWindow() override;
 
     // Public virtual methods
