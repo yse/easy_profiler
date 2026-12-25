@@ -670,7 +670,7 @@ def main():
         emit("")
         para(f"""The bundle carries ICU {args.icu_version} (`libicuuc`,
             `libicui18n`, `libicudata`), taken from the official Qt package,
-            which Qt Core and Qt Core5Compat link against. ICU is licensed under
+            which Qt Core links against. ICU is licensed under
             the Unicode licence; see `LICENSE.ICU` for the full text, which also
             carries ICU's own third-party notices.""")
     emit("## Third-party code inside the Qt libraries shipped here")

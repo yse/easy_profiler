@@ -87,10 +87,8 @@ $deployed = Join-Path $OutDir 'profiler_gui.exe'
     $deployed
 if ($LASTEXITCODE -ne 0) { Fail "windeployqt failed with exit code $LASTEXITCODE" }
 
-# Qt loads this rather than linking it, and nothing in the executable refers to
-# it, so windeployqt cannot know it is wanted. Shipped so --self-test can run
-# the bundle with no desktop session, which is how the release pipeline
-# verifies it - the same reason libqoffscreen.so is in the Linux bundle.
+# The verifier runs both the native and offscreen platform plugins.
+# windeployqt only selects the native one by default.
 $offscreen = Join-Path $qtPlugins 'platforms/qoffscreen.dll'
 if (-not (Test-Path $offscreen)) { Fail "the offscreen platform plugin is missing: $offscreen" }
 $platforms = Join-Path $OutDir 'platforms'
