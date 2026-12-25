@@ -158,7 +158,6 @@ extern const uint32_t EASY_PROFILER_FORMAT_VERSION;
 //////////////////////////////////////////////////////////////////////////
 
 extern const profiler::color_t EASY_COLOR_INTERNAL_EVENT = 0xffffffff; // profiler::colors::White
-EASY_CONSTEXPR profiler::color_t EASY_COLOR_THREAD_END = 0xff212121; // profiler::colors::Dark
 EASY_CONSTEXPR profiler::color_t EASY_COLOR_START = 0xff4caf50; // profiler::colors::Green
 EASY_CONSTEXPR profiler::color_t EASY_COLOR_END = 0xfff44336; // profiler::colors::Red
 
@@ -209,6 +208,8 @@ thread_local static profiler::ThreadGuard THIS_THREAD_GUARD; // thread guard for
 //////////////////////////////////////////////////////////////////////////
 
 #ifndef EASY_PROFILER_API_DISABLED
+EASY_CONSTEXPR profiler::color_t EASY_COLOR_THREAD_END = 0xff212121; // profiler::colors::Dark
+
 static const profiler::BaseBlockDescriptor* threadExpiredDescriptor()
 {
     // This descriptor must be created before expired == 1 becomes visible.
@@ -1079,6 +1080,7 @@ uint32_t ProfileManager::dumpBlocksToStream(std::ostream& _outputStream, bool _l
             continue;
         }
 
+#ifndef EASY_PROFILER_API_DISABLED
         if (expired == 1)
         {
             const profiler::BaseBlockDescriptor* descriptor = threadExpiredDescriptor();
@@ -1086,6 +1088,7 @@ uint32_t ProfileManager::dumpBlocksToStream(std::ostream& _outputStream, bool _l
                 profiler::Block(endtime, endtime, descriptor->id(), ""));
             ++num;
         }
+#endif
 
         usedMemorySize += thread.blocks.usedMemorySize + thread.sync.usedMemorySize;
         blocks_number += num;

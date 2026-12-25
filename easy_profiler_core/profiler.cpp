@@ -365,7 +365,7 @@ PROFILER_API const char* registerThread(const char*) { return ""; }
 PROFILER_API void setEventTracingEnabled(bool) { }
 PROFILER_API bool isEventTracingEnabled() { return false; }
 PROFILER_API void setLowPriorityEventTracing(bool) { }
-PROFILER_API bool isLowPriorityEventTracing(bool) { return false; }
+PROFILER_API bool isLowPriorityEventTracing() { return false; }
 PROFILER_API void setContextSwitchLogFilename(const char*) { }
 PROFILER_API const char* getContextSwitchLogFilename() { return ""; }
 PROFILER_API void startListen(uint16_t) { }
