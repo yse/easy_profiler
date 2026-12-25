@@ -137,6 +137,7 @@ set(H_FILES
     current_time.h
     current_thread.h
     event_trace_win.h
+    median.h
     nonscoped_block.h
     profile_manager.h
     thread_storage.h

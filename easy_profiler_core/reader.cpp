@@ -59,7 +59,6 @@
 #include <future>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -71,6 +70,7 @@
 
 #include "alignment_helpers.h"
 #include "hashed_cstr.h"
+#include "median.h"
 #include "timestamp_scaling.h"
 
 //////////////////////////////////////////////////////////////////////////
@@ -146,21 +146,15 @@ struct AsyncResults
     }
 };
 
-template <class T>
-struct Counter
-{
-    T count = 0;
-};
-
 struct Stats
 {
     profiler::BlockStatistics* stats;
-    std::map<profiler::timestamp_t, Counter<size_t> > durations;
+    profiler::detail::DurationsCountMap durations;
 
     Stats(profiler::BlockStatistics* stats_ptr, profiler::timestamp_t duration) EASY_NOEXCEPT
         : stats(stats_ptr)
     {
-        durations[duration].count = 1;
+        durations[duration] = 1;
     }
 
     Stats(Stats&& another) EASY_NOEXCEPT
@@ -422,7 +416,7 @@ static profiler::BlockStatistics* update_statistics(
         // write pointer to statistics into output (this is BlocksTree:: per_thread_stats or per_parent_stats or per_frame_stats)
         auto stats = it->second.stats;
         auto& durations = it->second.durations;
-        ++durations[duration].count;
+        ++durations[duration];
 
         ++stats->calls_number; // update calls number of this block
         stats->total_duration += duration; // update summary duration of all block calls
@@ -486,7 +480,7 @@ static profiler::BlockStatistics* update_statistics(
         auto stats = it->second.stats;
         auto& durations = it->second.durations;
 
-        ++durations[duration].count;
+        ++durations[duration];
 
         ++stats->calls_number; // update calls number of this block
         stats->total_duration += duration; // update summary duration of all block calls
@@ -536,73 +530,8 @@ static void calculate_medians(TStatsMapIterator begin, TStatsMapIterator end)
     for (auto it = begin; it != end; ++it)
     {
         auto& durations = it->second.durations;
-        if (durations.empty())
-        {
-            continue;
-        }
-
-        size_t total_count = 0;
-        for (auto& kv : durations)
-        {
-            total_count += kv.second.count;
-        }
-
-        auto stats = it->second.stats;
-        if (total_count & 1)
-        {
-            const auto index = total_count >> 1;
-            size_t i = 0;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index)
-                {
-                    continue;
-                }
-
-                stats->median_duration = kv.first;
-                break;
-            }
-        }
-        else
-        {
-            const auto index2 = total_count >> 1;
-            const auto index1 = index2 - 1;
-
-            size_t i = 0;
-            bool i1 = false;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index1)
-                {
-                    continue;
-                }
-
-                if (!i1)
-                {
-                    i1 = true;
-                    stats->median_duration = kv.first;
-                }
-
-                if (i < index2)
-                {
-                    continue;
-                }
-
-                stats->median_duration += kv.first;
-                stats->median_duration >>= 1;
-
-                break;
-            }
-        }
-
-        decltype(it->second.durations) dummy;
-        dummy.swap(durations);
+        it->second.stats->median_duration = profiler::detail::calculateMedian(durations);
+        durations.clear();
     }
 }
 
@@ -1784,7 +1713,6 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                     per_frame_statistics.clear();
                     update_statistics_recursive(per_frame_statistics, frame, child_index, child_index, blocks);
 
-                    calculate_medians(per_parent_statistics.begin(), per_parent_statistics.end());
                     calculate_medians(per_frame_statistics.begin(), per_frame_statistics.end());
 
                     if (cs_index < root.sync.size())
@@ -1811,6 +1739,7 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                     root.profiled_time += frame.node->duration();
                 }
 
+                calculate_medians(per_parent_statistics.begin(), per_parent_statistics.end());
                 ++root.depth;
 
                 EASY_FINISH_ASYNC; // MSVC 2013 hack

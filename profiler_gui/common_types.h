@@ -56,10 +56,10 @@
 #ifndef EASY_PROFILER__GUI_COMMON_TYPES_H
 #define EASY_PROFILER__GUI_COMMON_TYPES_H
 
-#include <map>
 #include <vector>
 #include <easy/reader.h>
 #include <QObject>
+#include "../easy_profiler_core/median.h"
 
 //////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////
@@ -171,13 +171,7 @@ public:
 
 //////////////////////////////////////////////////////////////////////////
 
-template <class T>
-struct Counter
-{
-    T count = 0;
-};
-
-using DurationsCountMap = std::map<profiler::timestamp_t, Counter<uint32_t> >;
+using profiler::detail::DurationsCountMap;
 
 } // END of namespace profiler_gui.
 

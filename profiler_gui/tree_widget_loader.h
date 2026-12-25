@@ -78,7 +78,7 @@ struct Stats
     Stats(profiler::timestamp_t duration, profiler::block_index_t block_index, profiler::block_index_t parent_index)
         : stats(duration, block_index, parent_index)
     {
-        durations[duration].count = 1;
+        durations[duration] = 1;
     }
 };
 

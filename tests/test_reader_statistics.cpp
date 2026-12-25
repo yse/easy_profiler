@@ -12,11 +12,14 @@ nothing, even though it produces the numbers the user reads in the tables.
 #include <catch2/catch_test_macros.hpp>
 
 #include "support/prof_fixture.h"
+#include "median.h"
 
 #include <easy/arbitrary_value.h>
 #include <easy/profiler.h>
 #include <easy/reader.h>
 
+#include <algorithm>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -161,29 +164,65 @@ TEST_CASE("The min and max duration blocks are identified correctly", "[statisti
     }
 }
 
-TEST_CASE("The median lies between the minimum and the maximum", "[statistics][reader]")
+TEST_CASE("Duration medians include repetitions and avoid overflow", "[statistics][median]")
 {
-    // Medians are computed in a separate pass after statistics collection
-    // (calculate_medians / calculate_medians_async in reader.cpp).
+    using profiler::detail::calculateMedian;
+    REQUIRE(calculateMedian({}) == 0);
+    REQUIRE(calculateMedian({{1000, 1}, {2000, 1}, {3000, 1}}) == 2000);
+    REQUIRE(calculateMedian({{2000, 1}, {4000, 1}}) == 3000);
+    REQUIRE(calculateMedian({{1, 1}, {7, 3}, {20, 2}}) == 7);
+    REQUIRE(calculateMedian({{1, 3}, {8, 2}, {20, 1}}) == 4);
+    const auto maximum = std::numeric_limits<profiler::timestamp_t>::max();
+    REQUIRE(calculateMedian({{maximum - 2, 1}, {maximum, 1}}) == maximum - 1);
+}
+
+TEST_CASE("Each statistics group uses its own middle durations", "[statistics][reader]")
+{
     LoadedProfile profile;
-    easy_test::capture(profile, [] { repeatedWorkload(9); }, true);
+    easy_test::capture(profile, [] {
+        const auto* frame = profiler::registerDescription(profiler::ON, "median_frame", "median_frame",
+            __FILE__, __LINE__, profiler::BlockType::Block, profiler::colors::Default);
+        const auto* child = profiler::registerDescription(profiler::ON, "median_child", "median_child",
+            __FILE__, __LINE__, profiler::BlockType::Block, profiler::colors::Default);
+        auto start = profiler::timeNow();
+        for (const auto length : {10000U, 20000U, 30000U})
+        {
+            profiler::storeBlock(child, "", start + 1000, start + 3000);
+            profiler::storeBlock(child, "", start + 4000, start + 8000);
+            profiler::storeBlock(frame, "", start, start + length);
+            start += length;
+        }
+        easy_test::waitForClockToPass(start);
+    }, true);
 
     REQUIRE(profile.readerLog.empty());
+    REQUIRE(profile.blocksRead == 9);
 
-    const long root = easy_test::findBlockIndex(profile, "stats_root");
-    REQUIRE(root >= 0);
-
-    const profiler::BlocksTree& rootTree = profile.blocks[static_cast<size_t>(root)];
-    const profiler::BlockStatistics* stats = profile.blocks[rootTree.children[0]].per_parent_stats;
-    REQUIRE(stats != nullptr);
-
-    const profiler::timestamp_t minDuration =
-        profile.blocks[stats->min_duration_block].node->duration();
-    const profiler::timestamp_t maxDuration =
-        profile.blocks[stats->max_duration_block].node->duration();
-
-    REQUIRE(stats->median_duration >= minDuration);
-    REQUIRE(stats->median_duration <= maxDuration);
+    // Read the expected durations in nanoseconds after the platform clock conversion.
+    const auto thread = std::find_if(profile.threadedTrees.begin(), profile.threadedTrees.end(),
+                                     [](const auto& entry) { return !entry.second.children.empty(); });
+    REQUIRE(thread != profile.threadedTrees.end());
+    const auto& frames = thread->second.children;
+    REQUIRE(frames.size() == 3);
+    const auto middle = profile.blocks[frames[1]].node->duration();
+    for (const auto index : frames)
+    {
+        const auto& frame = profile.blocks[index];
+        REQUIRE(frame.per_thread_stats != nullptr);
+        REQUIRE(frame.per_parent_stats != nullptr);
+        REQUIRE(frame.per_frame_stats != nullptr);
+        REQUIRE(frame.per_thread_stats->median_duration == middle);
+        REQUIRE(frame.per_parent_stats->median_duration == middle);
+        REQUIRE(frame.per_frame_stats->median_duration == frame.node->duration());
+        REQUIRE(frame.children.size() == 2);
+        const auto& first = profile.blocks[frame.children.front()];
+        const auto& last = profile.blocks[frame.children.back()];
+        const auto midpoint = (first.node->duration() + last.node->duration()) / 2;
+        REQUIRE(first.per_parent_stats != nullptr);
+        REQUIRE(first.per_frame_stats != nullptr);
+        REQUIRE(first.per_parent_stats->median_duration == midpoint);
+        REQUIRE(first.per_frame_stats->median_duration == midpoint);
+    }
 }
 
 TEST_CASE("Children duration does not exceed the parent duration", "[statistics][reader]")

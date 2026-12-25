@@ -21,6 +21,7 @@ cc_library(
         "event_trace_status.h",
         "event_trace_win.h",
         "hashed_cstr.h",
+        "median.h",
         "nonscoped_block.cpp",
         "nonscoped_block.h",
         "profile_manager.cpp",

@@ -567,73 +567,7 @@ namespace profiler_gui {
 
     profiler::timestamp_t calculateMedian(const DurationsCountMap& durations)
     {
-        if (durations.empty())
-        {
-            return 0;
-        }
-
-        profiler::timestamp_t median = 0;
-
-        size_t total_count = 0;
-        for (auto& kv : durations)
-        {
-            total_count += kv.second.count;
-        }
-
-        if (total_count & 1)
-        {
-            const auto index = total_count >> 1;
-            size_t i = 0;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index)
-                {
-                    continue;
-                }
-
-                median = kv.first;
-                break;
-            }
-        }
-        else
-        {
-            const auto index2 = total_count >> 1;
-            const auto index1 = index2 - 1;
-
-            size_t i = 0;
-            bool i1 = false;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index1)
-                {
-                    continue;
-                }
-
-                if (!i1)
-                {
-                    i1 = true;
-                    median = kv.first;
-                }
-
-                if (i < index2)
-                {
-                    continue;
-                }
-
-                median += kv.first;
-                median >>= 1;
-
-                break;
-            }
-        }
-
-        return median;
+        return profiler::detail::calculateMedian(durations);
     }
 
     //////////////////////////////////////////////////////////////////////////
