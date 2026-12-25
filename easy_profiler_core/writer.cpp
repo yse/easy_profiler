@@ -77,34 +77,19 @@ struct BlocksRange
         : begin(0), end(size)
     {
     }
-
-    BlocksRange(profiler::block_index_t beginIndex, profiler::block_index_t endIndex)
-        : begin(beginIndex), end(endIndex)
-    {
-    }
 };
 
-struct BlocksMemoryAndCount
+struct ThreadSelection
 {
-    uint64_t usedMemorySize = 0; // memory size used by profiler blocks
-    profiler::block_index_t blocksCount = 0;
+    const profiler::thread_blocks_tree_t::value_type& thread;
+    profiler::BlocksTree::children_t blocks;
+    profiler::BlocksTree::children_t cswitches;
+    profiler::block_index_t blocksCount = 0; // includes nested blocks
 
-    BlocksMemoryAndCount() = default;
-
-    BlocksMemoryAndCount& operator += (const BlocksMemoryAndCount& another)
+    explicit ThreadSelection(const profiler::thread_blocks_tree_t::value_type& entry)
+        : thread(entry)
     {
-        usedMemorySize += another.usedMemorySize;
-        blocksCount += another.blocksCount;
-        return *this;
     }
-};
-
-struct BlocksAndCSwitchesRange
-{
-    BlocksMemoryAndCount    blocksMemoryAndCount;
-    BlocksMemoryAndCount cswitchesMemoryAndCount;
-    BlocksRange                           blocks;
-    BlocksRange                        cswitches;
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -135,44 +120,10 @@ static bool update_progress_write(std::atomic<int>& progress, int new_value, std
 
 //////////////////////////////////////////////////////////////////////////
 
-static BlocksRange findRange(const profiler::BlocksTree::children_t& children, profiler::timestamp_t beginTime,
-                             profiler::timestamp_t endTime, const profiler::block_getter_fn& getter)
-{
-    const auto size = static_cast<profiler::block_index_t>(children.size());
-    BlocksRange range(0, 0);
-
-    if (size == 0 || beginTime > endTime)
-        return range;
-
-    if (beginTime <= getter(children.front()).node->begin() && getter(children.back()).node->end() <= endTime)
-        return BlocksRange(size); // All blocks inside range
-
-    const auto first_it = std::lower_bound(children.begin(), children.end(), beginTime,
-                                           [&](profiler::block_index_t element, profiler::timestamp_t value)
-    {
-        return getter(element).node->end() < value;
-    });
-
-    if (first_it == children.end() || getter(*first_it).node->begin() > endTime)
-        return range;
-
-    const auto last_it = std::upper_bound(first_it, children.end(), endTime,
-                                          [&](profiler::timestamp_t value,
-                                              profiler::block_index_t element)
-    {
-        return value < getter(element).node->begin();
-    });
-
-    range.begin = static_cast<profiler::block_index_t>(std::distance(children.begin(), first_it));
-    range.end = static_cast<profiler::block_index_t>(std::distance(children.begin(), last_it));
-
-    return range;
-}
-
 static BlocksRange findRange(const profiler::bookmarks_t& bookmarks, profiler::timestamp_t beginTime, profiler::timestamp_t endTime)
 {
     const auto size = static_cast<profiler::block_index_t>(bookmarks.size());
-    BlocksRange range(0, 0);
+    BlocksRange range;
 
     if (size == 0)
         return range;
@@ -198,68 +149,30 @@ static BlocksRange findRange(const profiler::bookmarks_t& bookmarks, profiler::t
     return range;
 }
 
-static BlocksMemoryAndCount calculateUsedMemoryAndBlocksCount(const profiler::BlocksTree::children_t& children,
-                                                              const BlocksRange& range,
-                                                              const profiler::block_getter_fn& getter,
-                                                              const profiler::descriptors_list_t& descriptors,
-                                                              bool contextSwitches)
+static void measureBlock(const profiler::BlocksTree& block, const profiler::block_getter_fn& getter,
+                         const profiler::descriptors_list_t& descriptors, uint64_t& usedMemorySize,
+                         profiler::block_index_t& blocksCount)
 {
-    BlocksMemoryAndCount memoryAndCount;
-
-    if (!contextSwitches)
-    {
-        for (auto i = range.begin; i < range.end; ++i)
-        {
-            const auto& child = getter(children[i]);
-
-            // Calculate self memory consumption
-            const auto& desc = *descriptors[child.node->id()];
-            uint64_t usedMemorySize = 0;
-
-            if (desc.type() == profiler::BlockType::Value)
-                usedMemorySize = sizeof(profiler::ArbitraryValue) + child.value->data_size();
-            else
-                usedMemorySize = sizeof(profiler::SerializedBlock) + strlen(child.node->name()) + 1;
-
-            // Calculate children memory consumption
-            const BlocksRange childRange(0, static_cast<profiler::block_index_t>(child.children.size()));
-            const auto childrenMemoryAndCount = calculateUsedMemoryAndBlocksCount(child.children, childRange,
-                                                                                  getter, descriptors,
-                                                                                  false);
-
-            // Accumulate memory and count
-            memoryAndCount += childrenMemoryAndCount;
-            memoryAndCount.usedMemorySize += usedMemorySize;
-            ++memoryAndCount.blocksCount;
-        }
-    }
+    ++blocksCount;
+    if (descriptors[block.node->id()]->type() == profiler::BlockType::Value)
+        usedMemorySize += sizeof(profiler::ArbitraryValue) + block.value->data_size();
     else
-    {
-        for (auto i = range.begin; i < range.end; ++i)
-        {
-            const auto& child = getter(children[i]);
-            const uint64_t usedMemorySize = BaseCSwitchSize + strlen(child.cs->name());
-            memoryAndCount.usedMemorySize += usedMemorySize;
-            ++memoryAndCount.blocksCount;
-        }
-    }
+        usedMemorySize += sizeof(profiler::SerializedBlock) + strlen(block.node->name()) + 1;
 
-    return memoryAndCount;
+    for (auto index : block.children)
+        measureBlock(getter(index), getter, descriptors, usedMemorySize, blocksCount);
 }
 
 //////////////////////////////////////////////////////////////////////////
 
 static void serializeBlocks(std::ostream& output, std::vector<char>& buffer,
-                            const profiler::BlocksTree::children_t& children, const BlocksRange& range,
+                            const profiler::BlocksTree::children_t& children,
                             const profiler::block_getter_fn& getter, const profiler::descriptors_list_t& descriptors)
 {
-    for (auto i = range.begin; i < range.end; ++i)
+    for (auto index : children)
     {
-        const auto& child = getter(children[i]);
-
-        // Serialize children
-        const BlocksRange childRange(0, static_cast<profiler::block_index_t>(child.children.size()));
-        serializeBlocks(output, buffer, child.children, childRange, getter, descriptors);
+        const auto& child = getter(index);
+        serializeBlocks(output, buffer, child.children, getter, descriptors);
 
         // Serialize self
         const auto& desc = *descriptors[child.node->id()];
@@ -294,12 +207,12 @@ static void serializeBlocks(std::ostream& output, std::vector<char>& buffer,
 }
 
 static void serializeContextSwitches(std::ostream& output, std::vector<char>& buffer,
-                                     const profiler::BlocksTree::children_t& children, const BlocksRange& range,
+                                     const profiler::BlocksTree::children_t& children,
                                      const profiler::block_getter_fn& getter)
 {
-    for (auto i = range.begin; i < range.end; ++i)
+    for (auto index : children)
     {
-        const auto& child = getter(children[i]);
+        const auto& child = getter(index);
 
         const auto usedMemorySize = static_cast<uint16_t>(BaseCSwitchSize + strlen(child.cs->name()));
 
@@ -418,51 +331,58 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
                                                                    profiler::processid_t pid,
                                                                    std::ostream& log)
 {
-    if (trees.empty() || serialized_descriptors.empty() || descriptors_count == 0)
+    if (trees.empty() || serialized_descriptors.empty() || descriptors_count == 0 || begin_time > end_time)
     {
         log << "Nothing to save";
         return 0;
     }
 
-    BlocksMemoryAndCount total;
+    uint64_t usedMemorySize = 0;
+    profiler::block_index_t totalBlocks = 0;
+    std::vector<ThreadSelection> selections;
+    selections.reserve(trees.size());
 
-    using ranges_t = std::unordered_map<profiler::thread_id_t, BlocksAndCSwitchesRange, estd::hash<profiler::thread_id_t> >;
-    ranges_t block_ranges;
-
-    // Calculate block ranges and used memory (for serialization)
+    // Context switches can arrive out of order. Keep the selected indices in
+    // input order and use them for both the header and the serialized records.
     profiler::timestamp_t beginTime = begin_time, endTime = end_time;
+    const auto select = [&](const profiler::Event& event)
+    {
+        if (event.begin() > end_time || event.end() < begin_time)
+            return false;
+        // An interval ending at the left edge is outside. A point there is inside.
+        if (event.end() == begin_time && event.begin() < begin_time)
+            return false;
+
+        beginTime = std::min(beginTime, event.begin());
+        endTime = std::max(endTime, event.end());
+        return true;
+    };
+
     size_t i = 0;
     for (const auto& kv : trees)
     {
-        const auto id = kv.first;
-        const auto& tree = kv.second;
-
-        BlocksAndCSwitchesRange range;
-
-        range.blocks = findRange(tree.children, begin_time, end_time, block_getter);
-        range.cswitches = findRange(tree.sync, begin_time, end_time, block_getter);
-
-        range.blocksMemoryAndCount = calculateUsedMemoryAndBlocksCount(tree.children, range.blocks, block_getter,
-                                                                       descriptors, false);
-        total += range.blocksMemoryAndCount;
-
-        if (range.blocksMemoryAndCount.blocksCount != 0)
+        selections.emplace_back(kv);
+        auto& selection = selections.back();
+        for (auto index : kv.second.children)
         {
-            beginTime = std::min(beginTime, block_getter(tree.children[range.blocks.begin]).node->begin());
-            endTime = std::max(endTime, block_getter(tree.children[range.blocks.end - 1]).node->end());
+            const auto& block = block_getter(index);
+            if (select(*block.node))
+            {
+                selection.blocks.push_back(index);
+                measureBlock(block, block_getter, descriptors, usedMemorySize, selection.blocksCount);
+            }
         }
 
-        range.cswitchesMemoryAndCount = calculateUsedMemoryAndBlocksCount(tree.sync, range.cswitches, block_getter,
-                                                                          descriptors, true);
-        total += range.cswitchesMemoryAndCount;
-
-        if (range.cswitchesMemoryAndCount.blocksCount != 0)
+        for (auto index : kv.second.sync)
         {
-            beginTime = std::min(beginTime, block_getter(tree.sync[range.cswitches.begin]).cs->begin());
-            endTime = std::max(endTime, block_getter(tree.sync[range.cswitches.end - 1]).cs->end());
+            const auto& cs = *block_getter(index).cs;
+            if (select(cs))
+            {
+                selection.cswitches.push_back(index);
+                usedMemorySize += BaseCSwitchSize + strlen(cs.name());
+            }
         }
-
-        block_ranges[id] = range;
+        totalBlocks += selection.blocksCount + static_cast<profiler::block_index_t>(selection.cswitches.size());
 
         ++i;
         if (!update_progress_write(progress, static_cast<int>(15U * i / trees.size()), log))
@@ -482,7 +402,7 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
         }
     }
 
-    if (total.blocksCount == 0)
+    if (totalBlocks == 0)
     {
         log << "Nothing to save";
         return 0;
@@ -509,9 +429,9 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
     write(str, beginTime);
     write(str, endTime);
 
-    write(str, total.usedMemorySize);
+    write(str, usedMemorySize);
     write(str, usedMemorySizeDescriptors);
-    write(str, total.blocksCount);
+    write(str, totalBlocks);
     write(str, descriptors_count);
     write(str, static_cast<uint32_t>(trees.size()));
     write(str, bookmarksCount);
@@ -524,26 +444,19 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
 
     // Serialize all blocks
     i = 0;
-    for (const auto& kv : trees)
+    for (const auto& selection : selections)
     {
-        const auto id = kv.first;
-        const auto& tree = kv.second;
-        const auto& range = block_ranges.at(id);
-
+        const auto& tree = selection.thread.second;
         const auto nameSize = static_cast<uint16_t>(tree.thread_name.size() + 1);
-        write(str, id);
+        write(str, selection.thread.first);
         write(str, nameSize);
         write(str, tree.name(), nameSize);
 
-        // Serialize context switches
-        write(str, range.cswitchesMemoryAndCount.blocksCount);
-        if (range.cswitchesMemoryAndCount.blocksCount != 0)
-            serializeContextSwitches(str, buffer, tree.sync, range.cswitches, block_getter);
+        write(str, static_cast<profiler::block_index_t>(selection.cswitches.size()));
+        serializeContextSwitches(str, buffer, selection.cswitches, block_getter);
 
-        // Serialize blocks
-        write(str, range.blocksMemoryAndCount.blocksCount);
-        if (range.blocksMemoryAndCount.blocksCount != 0)
-            serializeBlocks(str, buffer, tree.children, range.blocks, block_getter, descriptors);
+        write(str, selection.blocksCount);
+        serializeBlocks(str, buffer, selection.blocks, block_getter, descriptors);
 
         ++i;
         if (!update_progress_write(progress,
@@ -563,7 +476,7 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
     if (!update_progress_write(progress, 100, log))
         return 0;
 
-    return total.blocksCount;
+    return totalBlocks;
 }
 
 //////////////////////////////////////////////////////////////////////////

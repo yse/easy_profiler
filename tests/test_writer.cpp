@@ -61,6 +61,13 @@ profiler::block_index_t resave(const LoadedProfile& source,
     return written;
 }
 
+// Use exact nanosecond boundaries in the loaded records, independently of the capture clock.
+void setTimes(profiler::Event* event, profiler::timestamp_t begin, profiler::timestamp_t end)
+{
+    const profiler::Event times(begin, end);
+    std::memcpy(event, &times, sizeof(times));
+}
+
 void captureSample(LoadedProfile& out)
 {
     easy_test::capture(out, [] {
@@ -457,6 +464,47 @@ TEST_CASE("Time slicing drops blocks outside the range", "[writer][format]")
     REQUIRE(reloaded.blocksRead == written);
 }
 
+TEST_CASE("Time slices exclude a preceding interval but include both boundary points", "[writer][format][range]")
+{
+    LoadedProfile source;
+    easy_test::capture(source, [] {
+        for (int i = 0; i < 3; ++i)
+        {
+            EASY_BLOCK("slice_neighbor");
+        }
+    });
+    REQUIRE(source.readerLog.empty());
+    REQUIRE(source.blocksRead == 3);
+    for (size_t i = 0; i < 3; ++i)
+        setTimes(source.blocks[i].node, i * 1000, (i + 1) * 1000);
+
+    const auto checkSlice = [&](profiler::timestamp_t begin, profiler::timestamp_t end,
+                                profiler::block_index_t expected, profiler::timestamp_t expectedEnd)
+    {
+        CAPTURE(begin, end);
+        easy_test::TempFile file("writer_adjacent");
+        std::string log;
+        REQUIRE(resave(source, file.path(), log, begin, end) == expected);
+        REQUIRE(log.empty());
+        LoadedProfile slice;
+        easy_test::loadProfile(file.path(), slice);
+        REQUIRE(slice.readerLog.empty());
+        REQUIRE(slice.blocksRead == expected);
+        REQUIRE(slice.beginEndTime.beginTime == 1000);
+        REQUIRE(slice.beginEndTime.endTime == expectedEnd);
+        REQUIRE(slice.blocks.front().node->begin() == 1000);
+        REQUIRE(slice.blocks.back().node->end() == expectedEnd);
+    };
+
+    checkSlice(1000, 1999, 1, 2000);
+    checkSlice(1000, 1000, 1, 2000);
+    checkSlice(1001, 1999, 1, 2000);
+    checkSlice(1000, 2000, 2, 3000);
+
+    setTimes(source.blocks[1].node, 1000, 1000);
+    checkSlice(1000, 1000, 1, 1000);
+}
+
 TEST_CASE("A time range outside the trace writes nothing", "[writer][format][range]")
 {
     LoadedProfile source;
@@ -667,6 +715,41 @@ TEST_CASE("A context-switch-only trace survives a re-save", "[writer][format][cs
     checkSlice(second - 1, 2);
     checkSlice(second, 2);
     checkSlice(second + 1, 1);
+}
+
+TEST_CASE("Context switch slices preserve input order for equal end times", "[writer][format][range][cswitch][unix]")
+{
+    LoadedProfile source;
+    captureContextSwitchOnly(source);
+    REQUIRE(source.readerLog.empty());
+    REQUIRE(source.blocksRead == 3);
+    auto& switches = source.threadedTrees.begin()->second.sync;
+    REQUIRE(switches.size() == 3);
+    setTimes(source.blocks[switches[0]].cs, 0, 1000);
+    setTimes(source.blocks[switches[1]].cs, 1000, 1000);
+    setTimes(source.blocks[switches[2]].cs, 900, 2000);
+
+    for (bool pointFirst : {false, true})
+    {
+        CAPTURE(pointFirst);
+        if (pointFirst)
+            std::swap(switches[0], switches[1]);
+
+        easy_test::TempFile file("writer_cswitch_equal_ends");
+        std::string log;
+        REQUIRE(resave(source, file.path(), log, 1000, 1000) == 2);
+        REQUIRE(log.empty());
+        LoadedProfile slice;
+        easy_test::loadProfile(file.path(), slice);
+        REQUIRE(slice.readerLog.empty());
+        REQUIRE(slice.blocksRead == 2);
+        REQUIRE(slice.beginEndTime.beginTime == 900);
+        REQUIRE(slice.beginEndTime.endTime == 2000);
+        REQUIRE(slice.blocks[0].cs->begin() == 1000);
+        REQUIRE(slice.blocks[0].cs->end() == 1000);
+        REQUIRE(slice.blocks[1].cs->begin() == 900);
+        REQUIRE(slice.blocks[1].cs->end() == 2000);
+    }
 }
 #endif
 
