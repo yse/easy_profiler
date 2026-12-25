@@ -74,6 +74,22 @@ public:
         return m_socket.receive(buffer.data(), buffer.size());
     }
 
+    template <class T>
+    bool receiveMessage(T& reply)
+    {
+        m_socket.setReceiveTimeout(2000);
+        auto* data = reinterpret_cast<char*>(&reply);
+        size_t offset = 0;
+        while (offset < sizeof(reply))
+        {
+            const int bytes = m_socket.receive(data + offset, sizeof(reply) - offset);
+            if (bytes <= 0)
+                return false;
+            offset += static_cast<size_t>(bytes);
+        }
+        return reply.isEasyNetMessage();
+    }
+
     EasySocket& socket() { return m_socket; }
 
 private:
@@ -264,6 +280,59 @@ TEST_CASE("Starting an active network capture is idempotent", "[net][commands]")
 
     profiler::setEnabled(false);
     easy_test::drainPending();
+}
+
+TEST_CASE("Network capture starts at the request with or without the start marker", "[net][commands]")
+{
+    easy_test::drainPending();
+    ListenGuard guard;
+    REQUIRE(guard.ok);
+    TestClient client;
+    REQUIRE(client.connectTo(guard.port));
+    profiler::net::EasyProfilerStatus hello(false, false, false);
+    REQUIRE(client.receiveMessage(hello));
+    REQUIRE(hello.type == profiler::net::MessageType::Connection_Accepted);
+
+    // The first request registers the disabled marker. Enable it for the
+    // second capture, then restore its default and check the next capture.
+    const profiler::net::Message start(profiler::net::MessageType::Request_Start_Capture);
+    profiler::block_id_t markerId = 0;
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        const bool markerEnabled = pass == 1;
+        CAPTURE(pass, markerEnabled);
+        if (pass != 0)
+        {
+            const auto status = markerEnabled ? profiler::ON : profiler::OFF;
+            REQUIRE(client.send(profiler::net::BlockStatusMessage(markerId, status)));
+        }
+
+        profiler::net::Message reply;
+        const auto before = profiler::timeNow();
+        REQUIRE(client.send(start));
+        REQUIRE(client.receiveMessage(reply));
+        const auto after = profiler::timeNow();
+        REQUIRE(reply.type == profiler::net::MessageType::Reply_Capturing_Started);
+        REQUIRE(profiler::isEnabled());
+        { EASY_BLOCK("network_capture_anchor"); }
+        profiler::setEnabled(false);
+
+        easy_test::TempFile file("network_capture");
+        REQUIRE(profiler::dumpBlocksToFile(file.c_str()) > 0);
+        easy_test::LoadedProfile profile;
+        easy_test::loadProfile(file.path(), profile);
+        REQUIRE(profile.readerLog.empty());
+        REQUIRE(profile.beginEndTime.beginTime >= profiler::toNanoseconds(before));
+        REQUIRE(profile.beginEndTime.beginTime <= profiler::toNanoseconds(after));
+
+        const auto* marker = easy_test::findDescriptor(profile, profiler::BlockType::Event, "StartCapture");
+        REQUIRE(marker != nullptr);
+        markerId = marker->id();
+        const auto index = easy_test::findBlockIndex(profile, "StartCapture");
+        REQUIRE((index >= 0) == markerEnabled);
+        if (markerEnabled)
+            REQUIRE(profile.blocks[index].node->begin() == profile.beginEndTime.beginTime);
+    }
 }
 
 TEST_CASE("A block description request returns a description stream", "[net][commands]")

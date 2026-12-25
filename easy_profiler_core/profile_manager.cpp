@@ -197,25 +197,12 @@ thread_local static profiler::ThreadGuard THIS_THREAD_GUARD; // thread guard for
             __FILE__, __LINE__, profiler::BlockType::Event, profiler::extract_color(__VA_ARGS__)));\
     storeBlockForce(EASY_UNIQUE_DESC(__LINE__), EASY_RUNTIME_NAME(name), timestamp)
 
-# define EASY_FORCE_EVENT2(timestamp, name, ...)\
-    EASY_LOCAL_STATIC_PTR(const profiler::BaseBlockDescriptor*, EASY_UNIQUE_DESC(__LINE__), addBlockDescriptor(\
-        profiler::extract_enable_flag(__VA_ARGS__), EASY_UNIQUE_LINE_ID, EASY_COMPILETIME_NAME(name),\
-            __FILE__, __LINE__, profiler::BlockType::Event, profiler::extract_color(__VA_ARGS__)));\
-    storeBlockForce2(EASY_UNIQUE_DESC(__LINE__), EASY_RUNTIME_NAME(name), timestamp)
-
-# define EASY_FORCE_EVENT3(ts, timestamp, name, ...)\
-    EASY_LOCAL_STATIC_PTR(const profiler::BaseBlockDescriptor*, EASY_UNIQUE_DESC(__LINE__), addBlockDescriptor(\
-        profiler::extract_enable_flag(__VA_ARGS__), EASY_UNIQUE_LINE_ID, EASY_COMPILETIME_NAME(name),\
-            __FILE__, __LINE__, profiler::BlockType::Event, profiler::extract_color(__VA_ARGS__)));\
-    ts.storeBlockForce(profiler::Block(timestamp, timestamp, EASY_UNIQUE_DESC(__LINE__)->id(), EASY_RUNTIME_NAME(name)))
 #else
 # ifndef EASY_PROFILER_API_DISABLED
 #  define EASY_PROFILER_API_DISABLED
 # endif
 # define EASY_EVENT_RES(res, name, ...)
 # define EASY_FORCE_EVENT(timestamp, name, ...)
-# define EASY_FORCE_EVENT2(timestamp, name, ...)
-# define EASY_FORCE_EVENT3(ts, timestamp, name, ...)
 #endif
 
 //////////////////////////////////////////////////////////////////////////
@@ -540,26 +527,7 @@ bool ProfileManager::storeBlock(const profiler::BaseBlockDescriptor* _desc, cons
 //////////////////////////////////////////////////////////////////////////
 
 void ProfileManager::storeBlockForce(const profiler::BaseBlockDescriptor* _desc, const char* _runtimeName,
-                                     profiler::timestamp_t& _timestamp)
-{
-    if ((_desc->status() & profiler::ON) == 0)
-        return;
-
-    if (THIS_THREAD == nullptr)
-        registerThread();
-
-#if EASY_ENABLE_BLOCK_STATUS != 0
-    if (!THIS_THREAD->allowChildren && (_desc->status() & FORCE_ON_FLAG) == 0)
-        return;
-#endif
-
-    _timestamp = profiler::clock::now();
-    THIS_THREAD->storeBlock(profiler::Block(_timestamp, _timestamp, _desc->id(), _runtimeName));
-    THIS_THREAD->putMark();
-}
-
-void ProfileManager::storeBlockForce2(const profiler::BaseBlockDescriptor* _desc, const char* _runtimeName,
-                                      profiler::timestamp_t _timestamp)
+                                     profiler::timestamp_t _timestamp)
 {
     if ((_desc->status() & profiler::ON) == 0)
         return;
@@ -1691,16 +1659,16 @@ void ProfileManager::listen(uint16_t _port)
 #if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
                     ensureCpuFrequency();
 #endif
-                    profiler::timestamp_t t = 0;
-                    EASY_FORCE_EVENT(t, "StartCapture", EASY_COLOR_START, profiler::OFF);
-
-                    m_dumpSpin.lock();
-                    if (!m_profilerStatus.exchange(true, std::memory_order_acq_rel))
                     {
-                        enableEventTracer();
-                        m_beginTime = t;
+                        guard_lock_t lock(m_dumpSpin);
+                        const auto time = profiler::clock::now();
+                        if (!m_profilerStatus.exchange(true, std::memory_order_acq_rel))
+                        {
+                            m_beginTime = time;
+                            enableEventTracer();
+                            EASY_FORCE_EVENT(time, "StartCapture", EASY_COLOR_START, profiler::OFF);
+                        }
                     }
-                    m_dumpSpin.unlock();
 
                     replyMessage.type = profiler::net::MessageType::Reply_Capturing_Started;
                     bytes = socket.send(&replyMessage, sizeof(replyMessage));
@@ -1723,7 +1691,7 @@ void ProfileManager::listen(uint16_t _port)
                         disableEventTracer();
                         m_endTime = time;
                     }
-                    EASY_FORCE_EVENT2(m_endTime, "StopCapture", EASY_COLOR_END, profiler::OFF);
+                    EASY_FORCE_EVENT(m_endTime, "StopCapture", EASY_COLOR_END, profiler::OFF);
 
                     dumping = true;
                     socket.setReceiveTimeout(500); // We have to check if dumping ready or not
