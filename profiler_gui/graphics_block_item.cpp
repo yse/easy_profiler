@@ -974,7 +974,7 @@ void GraphicsBlockItem::paint(QPainter* _painter, const QStyleOptionGraphicsItem
         const auto sceneView = view();
         auto firstSync = ::std::lower_bound(m_thread.sync.begin(), m_thread.sync.end(), p.sceneLeft, [&sceneView](::profiler::block_index_t _index, qreal _value)
         {
-            return sceneView->time2position(easyBlocksTree(_index).node->begin()) < _value;
+            return sceneView->time2position(easyBlocksTree(_index).cs->begin()) < _value;
         });
 
         if (firstSync != m_thread.sync.end())
@@ -997,13 +997,13 @@ void GraphicsBlockItem::paint(QPainter* _painter, const QStyleOptionGraphicsItem
 
             for (auto it = firstSync, end = m_thread.sync.end(); it != end; ++it)
             {
-                const auto& item = easyBlocksTree(*it);
-                auto left = sceneView->time2position(item.node->begin());
+                const auto* cs = easyBlocksTree(*it).cs;
+                auto left = sceneView->time2position(cs->begin());
 
                 if (left > p.sceneRight)
                     break; // This is first totally invisible item. No need to check other items.
 
-                decltype(left) width = sceneView->time2position(item.node->end()) - left;
+                decltype(left) width = sceneView->time2position(cs->end()) - left;
                 if (left + width < p.sceneLeft) // This item is not visible
                     continue;
 
@@ -1022,13 +1022,13 @@ void GraphicsBlockItem::paint(QPainter* _painter, const QStyleOptionGraphicsItem
                 if (width < MIN_SYNC_SIZE)
                     width = MIN_SYNC_SIZE;
 
-                const ::profiler::thread_id_t tid = EASY_GLOBALS.version < ::profiler_gui::V130 ? item.node->id() : item.cs->tid();
+                const auto tid = cs->tid();
                 const bool self_thread = tid != 0 && EASY_GLOBALS.profiler_blocks.find(tid) != EASY_GLOBALS.profiler_blocks.end();
 
                 ::profiler::color_t color = 0;
                 if (self_thread)
                     color = ::profiler::colors::Coral;
-                else if (item.node->id() == 0)
+                else if (tid == 0)
                     color = ::profiler::colors::Black;
                 else
                     color = ::profiler::colors::RedA400;

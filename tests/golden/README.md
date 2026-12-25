@@ -1,12 +1,18 @@
 # Golden profiler files
 
-These fixtures pin the byte-level layouts supported by the core reader:
-v1.3, v2.0, and the current v2.1 wire format. They contain one descriptor,
-one thread, and one block. Hex text keeps reviews and cross-platform checkouts
-stable; tests decode it to the original binary bytes before parsing.
+These fixtures cover v1.2, v1.3, v2.0 and the current v2.1 wire format.
+The basic v1.3, v2.0 and v2.1 examples each contain one descriptor, one
+thread and one block. Tests decode the hex text to the original binary
+bytes before parsing.
 
 Changing a fixture requires an intentional format-compatibility decision. A
 normal product patch release must not rewrite the v2.1 fixture.
+
+`v1_2_sh.prof.hex` and `v1_2_worker.prof.hex` come from v1.2.0 with the
+system thread ID lookup adapted for Darwin. Both include a context switch
+to thread 7, stored as a 32-bit ID immediately before the process name.
+The short name makes the record smaller than a modern context switch.
+The longer name also checks that the reader uses the correct name offset.
 
 `v2_1_writer.prof.hex` is different in kind: it was produced by building
 easy_profiler v2.1.0 and running its writer (the path behind the GUI's

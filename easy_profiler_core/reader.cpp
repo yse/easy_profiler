@@ -476,7 +476,7 @@ static profiler::BlockStatistics* update_statistics(
     bool _calculate_children = true
 ) {
     auto duration = _current.node->duration();
-    CsStatsMap::key_type key(_current.node->name());
+    CsStatsMap::key_type key(_current.cs->name());
     auto it = _stats_map.find(key);
     if (it != _stats_map.end())
     {
@@ -1268,12 +1268,20 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
     PerThreadStats parent_statistics, frame_statistics;
     IdMap identification_table;
 
+    // Before 1.3 a switch stored a 32-bit target thread ID. Reserve room to
+    // widen every possible switch without invalidating pointers to earlier records.
+    const size_t extraPerSwitch = version < EASY_V_130 ? sizeof(profiler::thread_id_t) - sizeof(uint32_t) : 0U;
+    const uint64_t extraCapacity = static_cast<uint64_t>(total_blocks_count) * extraPerSwitch;
+    if (extraCapacity > std::numeric_limits<size_t>::max() - memory_size)
+    {
+        _log << "Expanded context switches exceed the platform buffer size.";
+        return 0;
+    }
     blocks.reserve(total_blocks_count);
-    //olddata = append_regime ? serialized_blocks.data() : nullptr;
-    serialized_blocks.set(memory_size);
-    //validate_pointers(progress, olddata, serialized_blocks, blocks, blocks.size());
+    serialized_blocks.set(memory_size + extraCapacity);
 
-    i = 0;
+    i = 0; // Bytes consumed on disk, excluding the extra bytes in memory.
+    uint64_t expandedBytes = 0;
     uint32_t read_number = 0, threads_read_number = 0;
     profiler::block_index_t blocks_counter = 0;
     std::vector<char> name;
@@ -1348,13 +1356,19 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                 return 0;
             }
 
-            if (sz < sizeof(profiler::CSwitchEvent) + 1U)
+            const auto headerSize = sizeof(profiler::CSwitchEvent) - extraPerSwitch;
+            if (sz < headerSize + 1U)
             {
                 _log << "Context switch record is too small.";
                 return 0;
             }
+            if (sz + extraPerSwitch > std::numeric_limits<uint16_t>::max())
+            {
+                _log << "Expanded context switch exceeds the record size limit.";
+                return 0;
+            }
 
-            char* data = serialized_blocks[i];
+            char* data = serialized_blocks[i + expandedBytes];
             if (!read(inStream, data, sz))
             {
                 _log << "Context switch data is truncated.";
@@ -1366,6 +1380,16 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                 return 0;
             }
             i += sz;
+
+            if (extraPerSwitch != 0)
+            {
+                uint32_t target32 = 0;
+                std::memcpy(&target32, data + sizeof(profiler::Event), sizeof(target32));
+                const profiler::thread_id_t target = target32;
+                std::memmove(data + sizeof(profiler::CSwitchEvent), data + headerSize, sz - headerSize);
+                std::memcpy(data + sizeof(profiler::Event), &target, sizeof(target));
+                expandedBytes += extraPerSwitch;
+            }
 
             auto baseData = reinterpret_cast<profiler::SerializedCSwitch*>(data);
             profiler::timestamp_t t_begin = unaligned_load64<profiler::timestamp_t>(data);
@@ -1455,7 +1479,7 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                 return 0;
             }
 
-            char* data = serialized_blocks[i];
+            char* data = serialized_blocks[i + expandedBytes];
             if (!read(inStream, data, sz))
             {
                 _log << "Block data is truncated.";

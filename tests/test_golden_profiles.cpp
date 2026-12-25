@@ -9,6 +9,7 @@
 #include <easy/writer.h>
 
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -93,6 +94,72 @@ TEST_CASE("Golden profiles preserve every supported wire layout", "[golden][form
     checkGolden("v1_3.prof.hex", easy_test::makeVersion(1, 3, 0));
     checkGolden("v2_0.prof.hex", easy_test::makeVersion(2, 0, 0));
     checkGolden("v2_1.prof.hex", profiler::formatVersion());
+}
+
+TEST_CASE("A 1.2 context switch keeps its target and name after a re-save", "[golden][legacy][cswitch]")
+{
+    for (const std::string name : {"sh", "worker"})
+    {
+        CAPTURE(name);
+        const std::string fixture = "v1_2_" + name + ".prof.hex";
+        easy_test::TempFile original("golden_v12_switch"), saved("golden_v12_switch_saved");
+        easy_test::writeBytes(loadHexFixture(fixture.c_str()), original.path());
+        const auto check = [&name](const easy_test::LoadedProfile& profile) {
+            INFO("reader log: " << profile.readerLog);
+            REQUIRE(profile.readerLog.empty());
+            REQUIRE(profile.blocksRead == 2);
+            REQUIRE(profile.threadedTrees.size() == 1);
+            const auto& root = profile.threadedTrees.begin()->second;
+            REQUIRE(root.thread_name == "main");
+            REQUIRE(root.sync.size() == 1);
+            const auto* cs = profile.blocks.at(root.sync.front()).cs;
+            REQUIRE(cs->tid() == 7);
+            REQUIRE(cs->name() == name);
+            REQUIRE(root.children.size() == 1);
+            REQUIRE(std::string(easy_test::blockName(profile, root.children.front())) == "legacy-root");
+        };
+
+        easy_test::LoadedProfile profile, reloaded;
+        easy_test::loadProfile(original.path(), profile, true);
+        check(profile);
+        REQUIRE(profile.version == easy_test::makeVersion(1, 2, 0));
+        resave(profile, saved);
+        easy_test::loadProfile(saved.path(), reloaded, true);
+        check(reloaded);
+        REQUIRE(reloaded.version == profiler::formatVersion());
+    }
+}
+
+TEST_CASE("A 1.2 switch needs a terminator and room for the wider ID", "[golden][legacy][cswitch]")
+{
+    const auto original = loadHexFixture("v1_2_sh.prof.hex");
+    // This fixture stores the payload sum at 40, a 23-byte switch at 120
+    // and a 21-byte regular block immediately after the switch section.
+    const size_t prefix = 118;
+    const size_t name = prefix + sizeof(uint16_t) + 20;
+    REQUIRE(original.at(prefix) == 23);
+    REQUIRE(original.at(name + 2) == '\0');
+    const uint16_t sizes[] = {20, 21, 65531, 65532};
+    for (uint16_t size : sizes)
+    {
+        CAPTURE(size);
+        auto bytes = original;
+        bytes.erase(bytes.begin() + name, bytes.begin() + name + 3);
+        bytes.insert(bytes.begin() + name, size - 20, 'x');
+        if (size > 20)
+            bytes[name + size - 21] = '\0';
+        const uint64_t total = size + 21U;
+        std::memcpy(bytes.data() + 40, &total, sizeof(total));
+        std::memcpy(bytes.data() + prefix, &size, sizeof(size));
+
+        easy_test::TempFile file("golden_v12_bounds");
+        easy_test::writeBytes(bytes, file.path());
+        easy_test::LoadedProfile profile;
+        easy_test::loadProfile(file.path(), profile);
+        const bool valid = size == 21 || size == 65531;
+        REQUIRE(profile.blocksRead == (valid ? 2 : 0));
+        REQUIRE(profile.readerLog.empty() == valid);
+    }
 }
 
 TEST_CASE("A 2.1 string above the current capture limit survives a re-save", "[golden][legacy][values]")

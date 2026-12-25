@@ -2342,18 +2342,8 @@ void BlocksGraphicsView::onIdleTimeout()
 
             lay->addWidget(new QLabel("Thread:", widget), row, 0, Qt::AlignRight);
 
-            const char* process_name = "";
-            profiler::thread_id_t tid = 0;
-            if (EASY_GLOBALS.version < profiler_gui::V130)
-            {
-                tid = cse->tree.node->id();
-                process_name = cse->tree.node->name();
-            }
-            else
-            {
-                tid = cse->tree.cs->tid();
-                process_name = cse->tree.cs->name();
-            }
+            const auto tid = itemBlock.cs->tid();
+            const auto process_name = itemBlock.cs->name();
 
             auto it = EASY_GLOBALS.profiler_blocks.find(tid);
 
@@ -2374,7 +2364,7 @@ void BlocksGraphicsView::onIdleTimeout()
             lay->addWidget(new QLabel(process_name, widget), row, 1, 1, 2, Qt::AlignLeft);
             ++row;
 
-            const auto duration = itemBlock.node->duration();
+            const auto duration = itemBlock.cs->duration();
             lay->addWidget(new QLabel("Time:", widget), row, 0, Qt::AlignRight);
             lay->addWidget(new QLabel(profiler_gui::timeStringRealNs(EASY_GLOBALS.time_units, duration, 3), widget), row, 1, 1, 2, Qt::AlignLeft);
             ++row;
