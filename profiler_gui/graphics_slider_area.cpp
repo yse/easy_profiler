@@ -45,6 +45,7 @@ The Apache License, Version 2.0 (the "License");
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
+#include <QScopedValueRollback>
 #include <easy/utility.h>
 #include "graphics_slider_area.h"
 #include "globals.h"
@@ -251,7 +252,7 @@ void GraphicsSliderArea::validateScene()
 {
     if (!EASY_GLOBALS.scene.empty)
     {
-        const profiler_gui::BoolFlagGuard guard(m_bEmitChange, false);
+        const QScopedValueRollback<bool> guard(m_bEmitChange, false);
         setRange(EASY_GLOBALS.scene.left, EASY_GLOBALS.scene.right);
         setSliderWidth(EASY_GLOBALS.scene.window);
         setValue(EASY_GLOBALS.scene.offset);
@@ -267,7 +268,7 @@ void GraphicsSliderArea::onExternalSliderWidthChanged(qreal _width)
 {
     if (!m_bUpdatingPos)
     {
-        const profiler_gui::BoolFlagGuard guard(m_bEmitChange, false);
+        const QScopedValueRollback<bool> guard(m_bEmitChange, false);
         setSliderWidth(_width);
     }
 }
@@ -276,14 +277,14 @@ void GraphicsSliderArea::onExternalChartSliderChanged(qreal _pos)
 {
     if (!m_bUpdatingPos)
     {
-        const profiler_gui::BoolFlagGuard guard(m_bEmitChange, false);
+        const QScopedValueRollback<bool> guard(m_bEmitChange, false);
         setValue(_pos);
     }
 }
 
 void GraphicsSliderArea::onSceneSizeChanged(qreal _left, qreal _right)
 {
-    const profiler_gui::BoolFlagGuard guard(m_bEmitChange, false);
+    const QScopedValueRollback<bool> guard(m_bEmitChange, false);
     setRange(_left, _right);
     if (canShowSlider())
         m_slider->show();
@@ -293,7 +294,7 @@ void GraphicsSliderArea::onSceneSizeChanged(qreal _left, qreal _right)
 
 void GraphicsSliderArea::clear()
 {
-    const profiler_gui::BoolFlagGuard guard(m_bEmitChange, false);
+    const QScopedValueRollback<bool> guard(m_bEmitChange, false);
     setRange(0, 100);
     setSliderWidth(2);
     setValue(0);
@@ -365,7 +366,7 @@ bool GraphicsSliderArea::setValue(qreal _value)
     if (m_bUpdatingPos)
         return false;
 
-    const profiler_gui::BoolFlagGuard guard(m_bUpdatingPos, true);
+    const QScopedValueRollback<bool> guard(m_bUpdatingPos, true);
 
     const auto newValue = estd::clamp(m_minimumValue, _value, std::max(m_minimumValue, m_maximumValue - m_slider->width()));
     if (fabs(m_value - newValue) < 2 * std::numeric_limits<decltype(m_value)>::epsilon())
