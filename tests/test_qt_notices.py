@@ -85,9 +85,8 @@ class Workspace:
         path.write_bytes(b"")
 
     def write_manifest(self, digests):
-        self.manifest.write_text(
-            "".join(f"{digest}  {key}\n" for key, digest in sorted(digests.items())),
-            encoding="utf-8", newline="\n")
+        text = "".join(f"{digest}  {key}\n" for key, digest in sorted(digests.items()))
+        self.manifest.write_bytes(text.encode("utf-8"))
 
     def read_manifest(self):
         entries = {}
@@ -136,6 +135,26 @@ def windows_workspace():
 
 
 class RealMetadataTest(unittest.TestCase):
+    def test_verified_licences_keep_their_original_line_endings(self):
+        space = linux_workspace()
+        files = {
+            "LICENSE.LGPLv3": space.source / "LICENSES/LGPL-3.0-only.txt",
+            "LICENSE.GPLv3": space.source / "LICENSES/GPL-3.0-only.txt",
+            "LICENSE.ICU": space.icu_license,
+        }
+        for ending in (b"\n", b"\r\n"):
+            for source in files.values():
+                source.write_bytes(source.read_bytes().replace(b"\n", ending))
+            ok, message = space.run("--update-manifest")
+            self.assertTrue(ok, message)
+            ok, message = space.run()
+            self.assertTrue(ok, message)
+            for name, source in files.items():
+                with self.subTest(name=name, ending=ending):
+                    self.assertEqual((space.out / name).read_bytes(), source.read_bytes())
+            for name in ("THIRD-PARTY-NOTICES.md", "QT_NOTICE.md"):
+                self.assertNotIn(b"\r", (space.out / name).read_bytes())
+
     def test_a_linux_bundle_is_attributed_from_qt_sbom(self):
         space = linux_workspace()
         ok, message = space.run()

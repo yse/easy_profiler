@@ -52,6 +52,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import textwrap
 import urllib.error
@@ -245,14 +246,8 @@ def module_order(modules):
 
 
 def write(path, text):
-    """Write text with LF endings whatever the platform.
-
-    A licence text is held to a digest of the bytes it was fetched as, and on
-    Windows the default text mode would turn every one of those bytes into a
-    pair the manifest does not describe. The same applies to the manifest
-    itself, which --update-manifest rewrites in place.
-    """
-    path.write_text(text, encoding="utf-8", newline="\n")
+    """Write generated text without platform newline translation."""
+    path.write_bytes(text.encode("utf-8"))
 
 
 def sha256(path):
@@ -570,6 +565,7 @@ def main():
     # The SBOM embeds only the texts of licences Qt defines itself; a standard
     # id is a reference, and its text has to come from Qt's LICENSES/.
     texts_of = {}
+    verified_files = {}
     for identifier in sorted(wanted, key=str.lower):
         if identifier in extracted:
             texts_of[identifier] = (extracted[identifier],
@@ -577,6 +573,7 @@ def main():
                                     " hasExtractedLicensingInfos")
         else:
             path = texts.qt(identifier)
+            verified_files[identifier] = path
             texts_of[identifier] = (path.read_text(encoding="utf-8"),
                                     f"Qt {args.qt_version} LICENSES/{identifier}.txt")
     icu_license = texts.icu() if icu_libraries else None
@@ -589,9 +586,12 @@ def main():
 
     for identifier, filename in (("LGPL-3.0-only", "LICENSE.LGPLv3"),
                                  ("GPL-3.0-only", "LICENSE.GPLv3")):
-        write(args.out / filename, texts_of[identifier][0])
+        if identifier in verified_files:
+            shutil.copyfile(verified_files[identifier], args.out / filename)
+        else:
+            write(args.out / filename, extracted[identifier])
     if icu_license is not None:
-        write(args.out / "LICENSE.ICU", icu_license.read_text(encoding="utf-8"))
+        shutil.copyfile(icu_license, args.out / "LICENSE.ICU")
 
     write(args.out / "QT_NOTICE.md",
           qt_notice(args, module_roots, bool(icu_libraries), "IJG" in wanted))
