@@ -161,7 +161,7 @@ protected:
     uint32_t m_descriptorsNumberInFile = 0;
     uint16_t                m_lastPort = 0;
     bool      m_bNetworkFileRegime = false;
-    bool        m_bOpenedCacheFile = false;
+    QString              m_currentFile;
     bool         m_bCloseAfterSave = false;
 
 public:
@@ -247,6 +247,7 @@ private:
     void closeProgressDialogAndClearReader();
     void onLoadingFinish(profiler::block_index_t& _nblocks);
     void onSavingFinish();
+    void profileSaved(const QString& filename);
 
     void configureSizes();
 

@@ -58,7 +58,6 @@
 *                   : limitations under the License.
 ************************************************************************/
 
-#include <fstream>
 #include <stdlib.h>
 
 #include <QApplication>
@@ -67,6 +66,7 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDragLeaveEvent>
@@ -74,6 +74,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFontMetricsF>
@@ -127,6 +128,39 @@
 namespace {
 
 const int LOADER_TIMER_INTERVAL = 40;
+
+// Preserve the original wire format for an unedited profile. Commit only
+// after reading the complete source and writing every byte.
+QString copyProfile(const QString& sourcePath, const QString& destinationPath)
+{
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly))
+        return source.errorString();
+
+    const auto size = source.size();
+    if (size == 0)
+        return QObject::tr("The source profile is empty.");
+    QSaveFile destination(destinationPath);
+    if (!destination.open(QIODevice::WriteOnly))
+        return destination.errorString();
+
+    char buffer[64 * 1024];
+    while (source.pos() < size)
+    {
+        const auto count = source.read(buffer, sizeof(buffer));
+        if (count < 0)
+            return source.errorString();
+        if (count == 0)
+            return QObject::tr("The source profile was truncated.");
+        if (destination.write(buffer, count) != count)
+            return destination.errorString();
+    }
+    if (source.pos() != size || source.size() != size)
+        return QObject::tr("The source profile changed during the copy.");
+    if (!destination.commit())
+        return destination.errorString();
+    return {};
+}
 
 QStringList availableEncodings()
 {
@@ -1133,60 +1167,34 @@ void MainWindow::onOpenFileClicked(bool)
 
 void MainWindow::addFileToList(const QString& filename, bool changeWindowTitle)
 {
-    auto index = m_lastFiles.indexOf(filename, 0);
-    if (index >= 0)
+    const auto index = m_lastFiles.indexOf(filename);
+    if (index < 0)
     {
-        if (index != 0)
+        m_lastFiles.push_front(filename);
+        auto action = new QAction(filename, this);
+        connect(action, &QAction::triggered, this, &This::onOpenFileClicked);
+        m_loadActionMenu->insertAction(m_loadActionMenu->actions().value(0), action);
+        if (m_lastFiles.size() > 10)
         {
-            // This file has been already loaded. Move it to the front.
-            m_lastFiles.move(index, 0);
-            auto fileActions = m_loadActionMenu->actions();
-            auto action = fileActions.at(index);
-            m_loadActionMenu->removeAction(action);
-            m_loadActionMenu->insertAction(fileActions.front(), action);
-            validateLastDir();
+            m_lastFiles.pop_back();
+            delete m_loadActionMenu->actions().back();
         }
-
-        m_bOpenedCacheFile = filename.contains(NETWORK_CACHE_FILE);
-
-        if (changeWindowTitle)
-        {
-            if (m_bOpenedCacheFile)
-                setWindowTitle(QString("%1 - [%2] - UNSAVED network cache file").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(filename));
-            else
-                setWindowTitle(QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(filename));
-        }
-
-        return;
+    }
+    else if (index != 0)
+    {
+        m_lastFiles.move(index, 0);
+        const auto actions = m_loadActionMenu->actions();
+        m_loadActionMenu->insertAction(actions.front(), actions.at(index));
     }
 
-    m_lastFiles.push_front(filename);
     validateLastDir();
-
-    auto action = new QAction(filename, this);
-    connect(action, &QAction::triggered, this, &This::onOpenFileClicked);
-    auto fileActions = m_loadActionMenu->actions();
-    if (fileActions.empty())
-        m_loadActionMenu->addAction(action);
-    else
-        m_loadActionMenu->insertAction(fileActions.front(), action);
-
-    if (m_lastFiles.size() > 10)
-    {
-        // Keep 10 files at the list
-        m_lastFiles.pop_back();
-        m_loadActionMenu->removeAction(fileActions.back());
-        delete fileActions.back();
-    }
-
-    m_bOpenedCacheFile = filename.contains(NETWORK_CACHE_FILE);
-
     if (changeWindowTitle)
     {
-        if (m_bOpenedCacheFile)
-            setWindowTitle(QString("%1 - [%2] - UNSAVED network cache file").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(m_lastFiles.front()));
-        else
-            setWindowTitle(QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(m_lastFiles.front()));
+        m_currentFile = filename;
+        auto title = QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE, filename);
+        if (QFileInfo(filename).fileName() == NETWORK_CACHE_FILE)
+            title += " - UNSAVED network cache file";
+        setWindowTitle(title);
     }
 }
 
@@ -1215,60 +1223,18 @@ void MainWindow::onSaveFileClicked(bool)
     if (m_serializedBlocks.empty())
         return;
 
-    QString lastFile = m_lastFiles.empty() ? QString() : m_lastFiles.front();
-
-    const auto i = lastFile.lastIndexOf(QChar('/'));
-    const auto j = lastFile.lastIndexOf(QChar('\\'));
-    auto k = std::max(i, j);
-
-    QString dir;
-    if (k > 0)
-        dir = lastFile.mid(0, ++k);
-
-    if (m_bNetworkFileRegime)
+    QString dir = m_currentFile;
+    if (m_bNetworkFileRegime || QFileInfo(m_currentFile).fileName() == NETWORK_CACHE_FILE)
     {
-        // Current file is network cache file, use current system time as output file name
-
-        if (!dir.isEmpty())
-            dir += QDateTime::currentDateTime().toString("/yyyy-MM-dd_HH-mm-ss.prof");
-        else
-            dir = QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss.prof");
-    }
-    else if (m_bOpenedCacheFile)
-    {
-        // Opened old network cache file, use it's last modification time as output file name
-
-        QFileInfo fileInfo(lastFile);
-        if (!fileInfo.exists())
-        {
-            // Can not open the file!
-
-            Dialog::warning(this, "Warning"
-                , "Cannot open source file.\nSaving incomplete.", QMessageBox::Close);
-
-            m_lastFiles.pop_front();
-            auto action = m_loadActionMenu->actions().front();
-            m_loadActionMenu->removeAction(action);
-            delete action;
-            validateLastDir();
-            return;
-        }
-
-        if (!dir.isEmpty())
-            dir += fileInfo.lastModified().toString("/yyyy-MM-dd_HH-mm-ss.prof");
-        else
-            dir = fileInfo.lastModified().toString("yyyy-MM-dd_HH-mm-ss.prof");
-    }
-    else
-    {
-        dir = lastFile;
+        const auto time = m_bNetworkFileRegime ? QDateTime::currentDateTime() : QFileInfo(m_currentFile).lastModified();
+        dir = QDir(EASY_GLOBALS.lastFileDir).filePath(time.toString("yyyy-MM-dd_HH-mm-ss.prof"));
     }
 
     auto filename = QFileDialog::getSaveFileName(this, "Save EasyProfiler File", dir, "EasyProfiler File (*.prof);;All Files (*.*)");
     if (filename.isEmpty())
         return;
 
-    if (EASY_GLOBALS.has_local_changes)
+    if (EASY_GLOBALS.has_local_changes || m_currentFile.isEmpty())
     {
         createProgressDialog(tr("Saving file..."));
         m_readerTimer.start();
@@ -1278,85 +1244,27 @@ void MainWindow::onSaveFileClicked(bool)
         return;
     }
 
-    // Check if the same file has been selected
+    if (QFileInfo(m_currentFile) == QFileInfo(filename))
+        return;
+
+    const auto error = copyProfile(m_currentFile, filename);
+    if (!error.isEmpty())
     {
-        QFileInfo fileInfo1(m_bNetworkFileRegime ? QString(NETWORK_CACHE_FILE) : lastFile), fileInfo2(filename);
-        if (fileInfo1.exists() && fileInfo2.exists() && fileInfo1 == fileInfo2)
-        {
-            // Selected the same file - do nothing
-            return;
-        }
+        Dialog::warning(this, "Warning", tr("Cannot save profile.\n%1").arg(error), QMessageBox::Close);
+        return;
     }
+    profileSaved(filename);
+}
 
-    bool inOk = false, outOk = false;
-    int8_t retry1 = -1;
-    while (++retry1 < 4)
-    {
-        std::ifstream inFile(m_bNetworkFileRegime ? NETWORK_CACHE_FILE : lastFile.toStdString().c_str(), std::fstream::binary);
-        if (!inFile.is_open())
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-            continue;
-        }
-
-        inOk = true;
-
-        int8_t retry2 = -1;
-        while (++retry2 < 4)
-        {
-            std::ofstream outFile(filename.toStdString(), std::fstream::binary);
-            if (!outFile.is_open())
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                continue;
-            }
-
-            outFile << inFile.rdbuf();
-            outOk = true;
-            break;
-        }
-
-        break;
-    }
-
-    if (outOk)
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Remove temporary network cahche file
-            QFile::remove(QString(NETWORK_CACHE_FILE));
-        }
-        else if (m_bOpenedCacheFile)
-        {
-            // Remove old temporary network cahche file
-
-            QFile::remove(lastFile.toStdString().c_str());
-
-            m_lastFiles.pop_front();
-            auto action = m_loadActionMenu->actions().front();
-            m_loadActionMenu->removeAction(action);
-            delete action;
-            validateLastDir();
-        }
-
-        addFileToList(filename);
-
-        m_bNetworkFileRegime = false;
-    }
-    else if (inOk)
-    {
-        Dialog::warning(this, "Warning"
-            , "Cannot open destination file.\nSaving incomplete.", QMessageBox::Close);
-    }
-    else
-    {
-        if (m_bNetworkFileRegime)
-            Dialog::warning(this, "Warning"
-                , "Cannot open network cache file.\nSaving incomplete.", QMessageBox::Close);
-        else
-            Dialog::warning(this, "Warning"
-                , "Cannot open source file.\nSaving incomplete.", QMessageBox::Close);
-    }
+void MainWindow::profileSaved(const QString& filename)
+{
+    // Only the cache created for this capture belongs to us. An explicitly
+    // opened file, even one named like the cache, belongs to the user.
+    if (m_bNetworkFileRegime && !m_currentFile.isEmpty() && QFileInfo(m_currentFile) != QFileInfo(filename))
+        QFile::remove(m_currentFile);
+    m_bNetworkFileRegime = false;
+    EASY_GLOBALS.has_local_changes = false;
+    addFileToList(filename);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1379,11 +1287,12 @@ void MainWindow::clear()
     m_saveAction->setEnabled(false);
     m_deleteAction->setEnabled(false);
 
-    if (m_bNetworkFileRegime)
-        QFile::remove(QString(NETWORK_CACHE_FILE));
+    if (m_bNetworkFileRegime && !m_currentFile.isEmpty())
+        QFile::remove(m_currentFile);
 
+    m_currentFile.clear();
     m_bNetworkFileRegime = false;
-    m_bOpenedCacheFile = false;
+    EASY_GLOBALS.has_local_changes = false;
 
     setWindowTitle(profiler_gui::DEFAULT_WINDOW_TITLE);
 }
@@ -2305,7 +2214,7 @@ void MainWindow::onLoadingFinish(profiler::block_index_t& _nblocks)
         }
         else
         {
-            m_bOpenedCacheFile = false;
+            m_currentFile = filename; // Empty if caching failed. Save from the in-memory profile.
             setWindowTitle(QString("%1 - UNSAVED network cache").arg(profiler_gui::DEFAULT_WINDOW_TITLE));
         }
 
@@ -2366,9 +2275,10 @@ void MainWindow::onSavingFinish()
     }
     else
     {
-        if (!m_reader.isSnapshot())
-            EASY_GLOBALS.has_local_changes = false;
-        addFileToList(m_reader.filename(), !m_reader.isSnapshot());
+        if (m_reader.isSnapshot())
+            addFileToList(m_reader.filename(), false);
+        else
+            profileSaved(m_reader.filename());
     }
 }
 
