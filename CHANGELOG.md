@@ -74,6 +74,8 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
   charting it: an element the array does not have is left out of the chart, and
   such an array is treated as an array rather than as a scalar in the values
   tree.
+- Regular value charts and their CSV exports keep the selected `EASY_ARRAY`
+  element when combining threads or rebuilding the chart.
 
 ### Behavioral changes
 
@@ -123,10 +125,6 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
 
 ### Known issues
 
-- Charting a single element of an `EASY_ARRAY` plots element 0 instead when
-  "all threads" is selected and the profile has more than one thread. Selecting
-  a specific thread, or profiling a single thread, charts the chosen element.
-  Predates 3.0.0.
 - `profiler_gui` does not link against Qt 6.8 on current macOS SDKs: Qt's own
   OpenGL wrapper resolves to `-framework AGL`, which Apple has removed
   ([QTBUG-137687](https://bugreports.qt.io/browse/QTBUG-137687)). Build the GUI
