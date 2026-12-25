@@ -105,6 +105,7 @@
 #include "arbitrary_value_inspector.h"
 #include "blocks_graphics_view.h"
 #include "blocks_tree_widget.h"
+#include "descriptor_update.h"
 #include "descriptors_tree_widget.h"
 #include "dialog.h"
 #include "globals.h"
@@ -1373,6 +1374,7 @@ void MainWindow::clear()
 
     m_serializedBlocks.clear();
     m_serializedDescriptors.clear();
+    m_descriptorsNumberInFile = 0;
 
     m_saveAction->setEnabled(false);
     m_deleteAction->setEnabled(false);
@@ -2689,94 +2691,44 @@ void MainWindow::onGetBlockDescriptionsClicked(bool)
         std::stringstream errorMessage;
         if (readDescriptionsFromStream(m_listener.data(), serializedDescriptors, descriptors, errorMessage))
         {
-            // Merge old and new descriptions
-
-            bool cancel = false;
-            const bool doFlush = m_descriptorsNumberInFile > descriptors.size();
-            if (doFlush && !m_serializedBlocks.empty())
+            bool accept = true;
+            if (descriptors.size() < m_descriptorsNumberInFile && !m_serializedBlocks.empty())
             {
-                auto button = Dialog::question(this, "Information",
-                    QString("New blocks description number = %1\nis less than the old one = %2.\nTo avoid possible conflicts\nall profiled data will be deleted.\nContinue?")
-                    .arg(descriptors.size())
-                    .arg(m_descriptorsNumberInFile),
-                    QMessageBox::Yes | QMessageBox::No);
-
-                if (button == QMessageBox::Yes)
-                    clear(); // Clear all contents because new descriptors list conflicts with old one
-                else
-                    cancel = true;
+                accept = Dialog::question(this, "Information",
+                    tr("The new list has fewer block descriptions (%1 instead of %2).\n"
+                       "Continuing will clear all profiled data. Continue?")
+                    .arg(descriptors.size()).arg(m_descriptorsNumberInFile),
+                    QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes;
+                if (accept)
+                    clear();
             }
 
-            if (!cancel)
+            if (accept)
             {
-                if (!doFlush && m_descriptorsNumberInFile < EASY_GLOBALS.descriptors.size())
+                const auto oldCount = m_descriptorsNumberInFile;
+                profiler_gui::updateDescriptors(EASY_GLOBALS.descriptors, m_descriptorsNumberInFile,
+                                                descriptors, EASY_GLOBALS.profiler_blocks, easyBlocksTree);
+                m_serializedDescriptors.swap(serializedDescriptors);
+
+                auto& selected = EASY_GLOBALS.selected_block_id;
+                if (m_descriptorsNumberInFile > oldCount && selected >= oldCount && !profiler_gui::is_max(selected))
                 {
-                    // There are dynamically added descriptors, add them to the new list too
-
-                    auto newnumber = static_cast<decltype(m_descriptorsNumberInFile)>(descriptors.size());
-                    auto size = static_cast<decltype(m_descriptorsNumberInFile)>(EASY_GLOBALS.descriptors.size());
-                    auto diff = newnumber - size;
-                    decltype(newnumber) failnumber = 0;
-
-                    descriptors.reserve(descriptors.size() + EASY_GLOBALS.descriptors.size() - m_descriptorsNumberInFile);
-                    for (auto i = m_descriptorsNumberInFile; i < size; ++i)
-                    {
-                        auto id = EASY_GLOBALS.descriptors[i]->id();
-                        if (id < newnumber)
-                            descriptors.push_back(descriptors[id]);
-                        else
-                            ++failnumber;
-                    }
-
-                    if (failnumber != 0)
-                    {
-                        // There are some errors...
-
-                        // revert changes
-                        descriptors.resize(newnumber);
-
-                        // clear all profiled data to avoid conflicts
-                        auto button = Dialog::question(this, "Information",
-                            "There are errors while merging block descriptions lists.\nTo avoid possible conflicts\nall profiled data will be deleted.\nContinue?",
-                            QMessageBox::Yes | QMessageBox::No);
-
-                        if (button == QMessageBox::Yes)
-                            clear(); // Clear all contents because new descriptors list conflicts with old one
-                        else
-                            cancel = true;
-                    }
-
-                    if (!cancel && diff != 0)
-                    {
-                        for (auto& b : EASY_GLOBALS.gui_blocks)
-                        {
-                            if (b.tree.node->id() >= m_descriptorsNumberInFile)
-                                b.tree.node->setId(b.tree.node->id() + diff);
-                        }
-
-                        m_descriptorsNumberInFile = newnumber;
-                    }
+                    selected += m_descriptorsNumberInFile - oldCount;
+                    emit EASY_GLOBALS.events.selectedBlockIdChanged(selected);
                 }
 
-                if (!cancel)
+                if (m_descTreeDialog.ptr != nullptr)
                 {
-                    EASY_GLOBALS.descriptors.swap(descriptors);
-                    m_serializedDescriptors.swap(serializedDescriptors);
-                    m_descriptorsNumberInFile = static_cast<uint32_t>(EASY_GLOBALS.descriptors.size());
-
-                    if (m_descTreeDialog.ptr != nullptr)
-                    {
 #if EASY_GUI_USE_DESCRIPTORS_DOCK_WINDOW != 0
-                        static_cast<BlockDescriptorsWidget*>(m_descTreeWidget->widget())->build();
+                    static_cast<BlockDescriptorsWidget*>(m_descTreeWidget->widget())->build();
 #endif
-                        m_dialogDescTree->build();
-                        m_descTreeDialog.ptr->raise();
-                        m_descTreeDialog.ptr->setFocus();
-                    }
-                    else
-                    {
-                        onEditBlocksClicked(true);
-                    }
+                    m_dialogDescTree->build();
+                    m_descTreeDialog.ptr->raise();
+                    m_descTreeDialog.ptr->setFocus();
+                }
+                else
+                {
+                    onEditBlocksClicked(true);
                 }
             }
         }

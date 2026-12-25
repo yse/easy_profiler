@@ -31,6 +31,7 @@ if (Qt6Widgets_FOUND AND Qt6Svg_FOUND)
         common_functions.h
         common_functions.cpp
         common_types.h
+        descriptor_update.h
         descriptors_tree_widget.h
         descriptors_tree_widget.cpp
         dialog.h

@@ -8,10 +8,12 @@ public data model as the GUI without duplicating descriptor construction.
 #include <catch2/catch_test_macros.hpp>
 
 #include "support/prof_fixture.h"
+#include "../profiler_gui/descriptor_update.h"
 
 #include <easy/arbitrary_value.h>
 #include <easy/profiler.h>
 #include <easy/reader.h>
+#include <easy/writer.h>
 
 #include <atomic>
 #include <cstdint>
@@ -126,6 +128,57 @@ TEST_CASE("A standalone description stream reads back", "[reader][descriptions][
     REQUIRE(descriptors.size() == source.descriptorsCount);
     REQUIRE(storage.size() == source.serializedDescriptors.size());
     REQUIRE(std::strcmp(descriptors.back()->name(), source.descriptors.back()->name()) == 0);
+}
+
+TEST_CASE("Refreshing descriptions preserves runtime names when saving a profile", "[descriptions][format]")
+{
+    easy_test::LoadedProfile profile;
+    easy_test::capture(profile, [] {
+        EASY_BLOCK("refresh_parent");
+        const std::string name = "refresh_runtime";
+        EASY_BLOCK(name.c_str());
+    });
+    REQUIRE(profile.readerLog.empty());
+    REQUIRE(profile.descriptors.size() == profile.descriptorsCount + 1U);
+    const auto index = easy_test::findBlockIndex(profile, "refresh_runtime");
+    REQUIRE(index >= 0);
+    const auto* node = profile.blocks.at(index).node;
+    const auto staticId = profile.descriptors.at(node->id())->id();
+    const auto getBlock = [&](profiler::block_index_t i) -> const profiler::BlocksTree& {
+        return profile.blocks.at(i);
+    };
+
+    easy_test::LoadedProfile larger;
+    easy_test::capture(larger, [] { EASY_BLOCK("new_static_description"); });
+    REQUIRE(larger.descriptorsCount > profile.descriptorsCount);
+    for (const auto* source : {&profile, &larger})
+    {
+        profiler::SerializedData storage;
+        profiler::descriptors_list_t incoming;
+        std::atomic<int> progress(0);
+        std::string error;
+        REQUIRE(readDescriptionStream(makeDescriptionStream(*source), progress, storage, incoming, error));
+        const auto count = incoming.size();
+        profiler_gui::updateDescriptors(profile.descriptors, profile.descriptorsCount,
+                                        incoming, profile.threadedTrees, getBlock);
+        profile.serializedDescriptors.swap(storage);
+        REQUIRE(profile.descriptorsCount == count);
+        REQUIRE(node->id() == count);
+        REQUIRE(profile.descriptors.at(node->id()) == profile.descriptors.at(staticId));
+
+        easy_test::TempFile saved("refreshed");
+        std::ostringstream log;
+        const auto written = writeTreesToFile(saved.c_str(), profile.serializedDescriptors,
+            profile.descriptors, profile.descriptorsCount, profile.threadedTrees, profile.bookmarks,
+            getBlock, profile.beginEndTime.beginTime, profile.beginEndTime.endTime, profile.pid, log);
+        INFO(log.str());
+        REQUIRE(written == profile.blocksRead);
+        easy_test::LoadedProfile reloaded;
+        easy_test::loadProfile(saved.path(), reloaded);
+        REQUIRE(reloaded.readerLog.empty());
+        REQUIRE(reloaded.descriptorsCount == count);
+        REQUIRE(easy_test::findBlockIndex(reloaded, "refresh_runtime") >= 0);
+    }
 }
 
 TEST_CASE("A description stream whose size becomes unknown after the header is rejected",
