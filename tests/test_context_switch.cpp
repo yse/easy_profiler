@@ -401,7 +401,7 @@ TEST_CASE("A wait interval entirely before the capture is discarded", "[cswitch]
     REQUIRE(root->second.sync.empty());
 }
 
-TEST_CASE("The recorded wait target is the name from the departing line", "[cswitch][unix]")
+TEST_CASE("Registered threads keep wait names, order and duration across returns", "[cswitch][unix]")
 {
     // One wait spans two log lines, and the name belongs to the first of them.
     // CSwitchBlock used to only borrow that name while the parser reused a single
@@ -439,9 +439,13 @@ TEST_CASE("The recorded wait target is the name from the departing line", "[cswi
     }
     // We come back, which closes the interval opened by the first line.
     log.addSwitch(base + 9000, otherThread, currentThread, "easy_profiler_tests", processId);
+    // Close a second wait and leave only the last one open at the capture end.
+    log.addSwitch(base + 10000, currentThread, otherThread, "second_task", 424242);
+    log.addSwitch(base + 12000, otherThread, currentThread, "easy_profiler_tests", processId);
+    log.addSwitch(base + 13000, currentThread, otherThread, "last_task", 424242);
     log.write();
 
-    easy_test::waitForClockToPass(base + 9000);
+    easy_test::waitForClockToPass(base + 14000);
     profiler::setEnabled(false);
 
     easy_test::TempFile file("cswitch_name");
@@ -454,8 +458,22 @@ TEST_CASE("The recorded wait target is the name from the departing line", "[cswi
 
     const auto root = profile.threadedTrees.find(currentThread);
     REQUIRE(root != profile.threadedTrees.end());
-    REQUIRE(root->second.sync.size() == 1);
-    REQUIRE(std::string(profile.blocks[root->second.sync.front()].cs->name()) == "departing_task");
+    const auto& waits = root->second.sync;
+    REQUIRE(waits.size() == 3);
+    const auto* first = profile.blocks[waits[0]].cs;
+    const auto* second = profile.blocks[waits[1]].cs;
+    const auto* last = profile.blocks[waits[2]].cs;
+    REQUIRE(std::string(first->name()) == "departing_task");
+    REQUIRE(std::string(second->name()) == "second_task");
+    REQUIRE(std::string(last->name()) == "last_task");
+    REQUIRE(first->begin() == profiler::toNanoseconds(base + 1000));
+    REQUIRE(first->end() == profiler::toNanoseconds(base + 9000));
+    REQUIRE(second->begin() == profiler::toNanoseconds(base + 10000));
+    REQUIRE(second->end() == profiler::toNanoseconds(base + 12000));
+    REQUIRE(last->begin() == profiler::toNanoseconds(base + 13000));
+    REQUIRE(last->end() == profile.beginEndTime.endTime);
+    REQUIRE(root->second.wait_time == first->duration() + second->duration() + last->duration());
+    REQUIRE(root->second.wait_time <= profile.beginEndTime.endTime - profile.beginEndTime.beginTime);
 }
 
 TEST_CASE("A longer name later in the log does not invalidate an open wait", "[cswitch][unix]")

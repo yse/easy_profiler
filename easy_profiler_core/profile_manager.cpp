@@ -140,6 +140,14 @@
 # define EASY_OPTION_IMPLICIT_THREAD_REGISTRATION 0
 #endif
 
+#if EASY_OPTION_IMPLICIT_THREAD_REGISTRATION != 0 && !defined(_WIN32) && !defined(EASY_CXX11_TLS_AVAILABLE)
+# if EASY_OPTION_REMOVE_EMPTY_UNGUARDED_THREADS != 0
+#  pragma message "Warning: Implicit thread registration together with removing empty unguarded threads may cause application crash because there is no possibility to check thread state (dead or alive) for pthreads and removed ThreadStorage may be reused if thread is still alive."
+# else
+#  pragma message "Warning: Implicit thread registration without removing empty unguarded threads may lead to memory leak because there is no possibility to check thread state (dead or alive) for pthreads."
+# endif
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////
 
@@ -716,24 +724,13 @@ void ProfileManager::endContextSwitch(profiler::thread_id_t _thread_id, processi
                                       profiler::timestamp_t _endtime, bool _lockSpin)
 {
     ThreadStorage* ts = nullptr;
-    if (_process_id == m_processId)
+    if (EASY_OPTION_IMPLICIT_THREAD_REGISTRATION != 0 && _process_id == m_processId)
     {
-        // Implicit thread registration.
-        // If thread owned by current process then create new ThreadStorage if there is no one
-#if EASY_OPTION_IMPLICIT_THREAD_REGISTRATION != 0
         ts = _lockSpin ? &threadStorage(_thread_id) : &_threadStorage(_thread_id);
-# if !defined(_WIN32) && !defined(EASY_CXX11_TLS_AVAILABLE)
-#  if EASY_OPTION_REMOVE_EMPTY_UNGUARDED_THREADS != 0
-#   pragma message "Warning: Implicit thread registration together with removing empty unguarded threads may cause application crash because there is no possibility to check thread state (dead or alive) for pthreads and removed ThreadStorage may be reused if thread is still alive."
-#  else
-#   pragma message "Warning: Implicit thread registration without removing empty unguarded threads may lead to memory leak because there is no possibility to check thread state (dead or alive) for pthreads."
-#  endif
-# endif
-#endif
     }
     else
     {
-        // If thread owned by another process OR _process_id IS UNKNOWN then do not create ThreadStorage for this
+        // A registered thread can return even when implicit registration is off.
         ts = _lockSpin ? findThreadStorage(_thread_id) : _findThreadStorage(_thread_id);
     }
 
@@ -1057,15 +1054,11 @@ uint32_t ProfileManager::dumpBlocksToStream(std::ostream& _outputStream, bool _l
         ThreadStorage& thread = thread_entry.second;
         while (!thread.sync.openedList.empty())
         {
-            const CSwitchBlock& block = thread.sync.openedList.back();
+            CSwitchBlock& block = thread.sync.openedList.back();
             if (block.begin() <= endtime)
             {
-                // CSwitchBlock owns its name, so the name recorded when the wait
-                // was opened is still valid here and is carried into the
-                // boundary-closed interval.
-                CSwitchBlock closing(block.begin(), block.tid(), block.name());
-                closing.m_end = endtime;
-                thread.storeCSwitch(closing);
+                block.m_end = endtime;
+                thread.storeCSwitch(block);
             }
             thread.sync.openedList.pop_back();
         }
