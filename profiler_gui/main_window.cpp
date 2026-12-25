@@ -59,6 +59,7 @@
 ************************************************************************/
 
 #include <stdlib.h>
+#include <utility>
 
 #include <QApplication>
 #include <QDebug>
@@ -1079,27 +1080,7 @@ void MainWindow::dropEvent(QDropEvent* drop_event)
 {
     const auto& urls = drop_event->mimeData()->urls();
     if (!urls.empty())
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Warn user about unsaved network information and suggest to save
-            auto result = Dialog::question(this, "Unsaved session"
-                , "You have unsaved data!\nSave before opening new file?"
-                , QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-
-            if (result == QMessageBox::Yes)
-            {
-                onSaveFileClicked(true);
-            }
-            else if (result != QMessageBox::No)
-            {
-                // User cancelled opening new file
-                return;
-            }
-        }
-
         loadFile(urls.front().toLocalFile());
-    }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1139,28 +1120,7 @@ void MainWindow::onOpenFileClicked(bool)
     else
         filename = action->text();
 
-    if (!filename.isEmpty())
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Warn user about unsaved network information and suggest to save
-            auto result = Dialog::question(this, "Unsaved session"
-                , "You have unsaved data!\nSave before opening new file?"
-                , QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-
-            if (result == QMessageBox::Yes)
-            {
-                onSaveFileClicked(true);
-            }
-            else if (result != QMessageBox::No)
-            {
-                // User cancelled opening new file
-                return;
-            }
-        }
-
-        loadFile(filename);
-    }
+    loadFile(filename);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1198,13 +1158,36 @@ void MainWindow::addFileToList(const QString& filename, bool changeWindowTitle)
     }
 }
 
+bool MainWindow::confirmDiscard(const QString& question, std::function<void()> afterSave)
+{
+    if (m_reader.isSaving())
+        return false;
+    if (!m_bNetworkFileRegime && !EASY_GLOBALS.has_local_changes)
+        return true;
+
+    const auto answer = Dialog::question(this, tr("Unsaved session"), question,
+                                         QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+    if (answer != QMessageBox::Yes)
+        return answer == QMessageBox::No;
+
+    onSaveFileClicked(true);
+    if (m_reader.isSaving())
+    {
+        m_afterSave = std::move(afterSave);
+        return false;
+    }
+
+    // A synchronous copy clears both flags only on success.
+    return !m_bNetworkFileRegime && !EASY_GLOBALS.has_local_changes;
+}
+
 void MainWindow::loadFile(const QString& filename)
 {
-    const auto i = filename.lastIndexOf(QChar('/'));
-    const auto j = filename.lastIndexOf(QChar('\\'));
+    if (filename.isEmpty() || !confirmDiscard(tr("You have unsaved data!\nSave before opening a new file?"),
+                                              [this, filename] { loadFile(filename); }))
+        return;
 
-    createProgressDialog(QString("Loading %1...").arg(filename.mid(std::max(i, j) + 1)));
-
+    createProgressDialog(tr("Loading %1...").arg(QFileInfo(filename).fileName()));
     m_readerTimer.start();
     m_reader.load(filename);
 }
@@ -1583,28 +1566,10 @@ void MainWindow::centerDialogs()
 
 void MainWindow::closeEvent(QCloseEvent* close_event)
 {
-    if (!m_bCloseAfterSave && (m_bNetworkFileRegime || EASY_GLOBALS.has_local_changes))
+    if (!confirmDiscard(tr("You have unsaved data!\nSave before exit?"), [this] { close(); }))
     {
-        // Warn user about unsaved network information and suggest to save
-        const auto result = Dialog::question(this, "Unsaved session"
-            , "You have unsaved data!\nSave before exit?", QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-        
-        if (result == QMessageBox::Yes)
-        {
-            onSaveFileClicked(true);
-            if (m_reader.isSaving() && m_progress != nullptr)
-            {
-                // Wait until finish and close
-                m_bCloseAfterSave = true;
-                close_event->ignore();
-                return;
-            }
-        }
-        else if (result == QMessageBox::Cancel)
-        {
-            close_event->ignore();
-            return;
-        }
+        close_event->ignore();
+        return;
     }
 
     emit EASY_GLOBALS.events.closeEvent();
@@ -2265,27 +2230,29 @@ void MainWindow::onLoadingFinish(profiler::block_index_t& _nblocks)
     }
 }
 
-void MainWindow::onSavingFinish()
+bool MainWindow::onSavingFinish()
 {
     const auto errorMessage = m_reader.getError();
     if (!errorMessage.isEmpty())
     {
         Dialog::warning(this, "Warning", QString("Cannot save profiled blocks.\n\nReason:\n%1")
             .arg(errorMessage), QMessageBox::Close);
+        return false;
     }
+
+    if (m_reader.isSnapshot())
+        addFileToList(m_reader.filename(), false);
     else
-    {
-        if (m_reader.isSnapshot())
-            addFileToList(m_reader.filename(), false);
-        else
-            profileSaved(m_reader.filename());
-    }
+        profileSaved(m_reader.filename());
+    return true;
 }
 
 void MainWindow::onFileReaderTimeout()
 {
     if (m_reader.done())
     {
+        // A modal error dialog runs a nested event loop.
+        m_readerTimer.stop();
         if (m_reader.isLoading())
         {
             profiler::block_index_t nblocks = 0;
@@ -2302,13 +2269,11 @@ void MainWindow::onFileReaderTimeout()
         }
         else if (m_reader.isSaving())
         {
-            onSavingFinish();
+            const auto saved = onSavingFinish();
+            auto afterSave = std::exchange(m_afterSave, {});
             closeProgressDialogAndClearReader();
-            if (m_bCloseAfterSave)
-            {
-                setEnabled(false);
-                QTimer::singleShot(1500, this, &This::close);
-            }
+            if (saved && afterSave)
+                afterSave();
         }
         else
         {
@@ -2323,9 +2288,8 @@ void MainWindow::onFileReaderTimeout()
 
 void MainWindow::onFileReaderCancel()
 {
-    m_readerTimer.stop();
-    m_reader.interrupt();
-    destroyProgressDialog();
+    m_afterSave = {};
+    closeProgressDialogAndClearReader();
 }
 
 //////////////////////////////////////////////////////////////////////////

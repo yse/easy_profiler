@@ -56,6 +56,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -162,7 +163,7 @@ protected:
     uint16_t                m_lastPort = 0;
     bool      m_bNetworkFileRegime = false;
     QString              m_currentFile;
-    bool         m_bCloseAfterSave = false;
+    std::function<void()> m_afterSave;
 
 public:
 
@@ -246,7 +247,8 @@ private:
 
     void closeProgressDialogAndClearReader();
     void onLoadingFinish(profiler::block_index_t& _nblocks);
-    void onSavingFinish();
+    bool onSavingFinish();
+    bool confirmDiscard(const QString& question, std::function<void()> afterSave);
     void profileSaved(const QString& filename);
 
     void configureSizes();
