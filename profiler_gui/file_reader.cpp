@@ -41,8 +41,9 @@ The Apache License, Version 2.0 (the "License");
 **/
 
 #include <fstream>
+#include <streambuf>
 
-#include <QFile>
+#include <QSaveFile>
 
 #include <easy/writer.h>
 
@@ -57,6 +58,29 @@ The Apache License, Version 2.0 (the "License");
 #ifdef max
 #undef max
 #endif
+
+namespace {
+
+class SaveFileBuffer final : public std::streambuf
+{
+    QSaveFile& m_file;
+
+public:
+    explicit SaveFileBuffer(QSaveFile& file) : m_file(file) {}
+
+    std::streamsize xsputn(const char* data, std::streamsize size) override
+    {
+        const auto written = m_file.write(data, size);
+        return written < 0 ? 0 : written;
+    }
+
+    int sync() override
+    {
+        return m_file.flush() ? 0 : -1;
+    }
+};
+
+} // namespace
 
 FileReader::FileReader()
 {
@@ -95,7 +119,9 @@ bool FileReader::done() const
 
 int FileReader::progress() const
 {
-    return m_progress.load(std::memory_order_acquire);
+    const auto value = m_progress.load(std::memory_order_acquire);
+    // The writer finishes its stream before QSaveFile commits the destination.
+    return isSaving() && value == 100 && !done() ? 99 : value;
 }
 
 unsigned int FileReader::size() const
@@ -190,30 +216,32 @@ void FileReader::save(const QString& _filename, profiler::timestamp_t _beginTime
 
     m_thread = std::thread([=] (profiler::block_getter_fn getter)
     {
-        const QString tmpFile = m_filename + ".tmp";
-
-        const auto result = writeTreesToFile(m_progress, tmpFile.toStdString().c_str(), serializedDescriptors,
-                                             descriptors, descriptors_count, trees, bookmarksRef, getter,
-                                             _beginTime, _endTime, _pid, m_errorMessage);
-
-        if (result == 0 || !m_errorMessage.str().empty())
+        QSaveFile file(m_filename);
+        if (!file.open(QIODevice::WriteOnly))
         {
-            // Remove temporary file in case of error
-            QFile::remove(tmpFile);
+            m_errorMessage << "Cannot open file: " << file.errorString().toStdString();
         }
         else
         {
-            // Remove old file if exists
+            SaveFileBuffer buffer(file);
+            std::ostream output(&buffer);
+            const auto result = writeTreesToStream(m_progress, output, serializedDescriptors,
+                                                   descriptors, descriptors_count, trees, bookmarksRef,
+                                                   std::move(getter), _beginTime, _endTime, _pid, m_errorMessage);
+            if (result == 0 || progress() < 0 || !m_errorMessage.str().empty())
             {
-                QFile out(m_filename);
-                if (out.exists())
-                out.remove();
+                file.cancelWriting();
+                if (m_errorMessage.str().empty())
+                    m_errorMessage << "Writing was interrupted";
             }
-
-            QFile::rename(tmpFile, m_filename);
+            else if (!file.commit())
+            {
+                m_errorMessage << "Cannot save file: " << file.errorString().toStdString();
+            }
         }
 
-        m_progress.store(100, std::memory_order_release);
+        if (!m_errorMessage.str().empty())
+            m_progress.store(0, std::memory_order_release);
         m_bDone.store(true, std::memory_order_release);
 
     }, std::move(block_getter));
