@@ -270,16 +270,7 @@ void ArbitraryValuesCollection::collectValues(ChartType _chartType, profiler::th
     m_chartType = _chartType;
     m_jobType = ValuesJob;
 
-    if (m_chartType == ChartType::Complexity && profiler_gui::is_max(_parentBlockId))
-    {
-        setStatus(Ready);
-        return;
-    }
-
-    if (_valueId == 0)
-        m_worker.enqueue([=] { collectByName(_threadId, _valueName, _parentBlockId, _index); }, m_bInterrupt);
-    else
-        m_worker.enqueue([=] { collectById(_threadId, _valueId, _parentBlockId, _index); }, m_bInterrupt);
+    startCollection(_threadId, _valueId, _valueName, _parentBlockId, _index);
 }
 
 void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, profiler::thread_id_t _threadId, profiler::vin_t _valueId
@@ -295,6 +286,12 @@ void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, pro
     m_chartType = _chartType;
     m_jobType = ValuesJob | PointsJob;
 
+    startCollection(_threadId, _valueId, _valueName, _parentBlockId, _index);
+}
+
+void ArbitraryValuesCollection::startCollection(profiler::thread_id_t _threadId, profiler::vin_t _valueId
+    , const char* _valueName, profiler::block_id_t _parentBlockId, int _index)
+{
     if (m_chartType == ChartType::Complexity && profiler_gui::is_max(_parentBlockId))
     {
         setStatus(Ready);
@@ -302,7 +299,9 @@ void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, pro
     }
 
     if (_valueId == 0)
-        m_worker.enqueue([=] { collectByName(_threadId, _valueName, _parentBlockId, _index); }, m_bInterrupt);
+        m_worker.enqueue([=, name = std::string(_valueName)] {
+            collectByName(_threadId, name, _parentBlockId, _index);
+        }, m_bInterrupt);
     else
         m_worker.enqueue([=] { collectById(_threadId, _valueId, _parentBlockId, _index); }, m_bInterrupt);
 }
@@ -436,7 +435,7 @@ bool ArbitraryValuesCollection::collectByIdForThread(const profiler::BlocksTreeR
         , [=] (profiler::vin_t _id, const char*) -> bool { return _id == _valueId; });
 }
 
-void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, const std::string _valueName
+void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, const std::string& _valueName
     , profiler::block_id_t _parentBlockId, int _index)
 {
     const bool doCalculatePoints = (m_jobType & PointsJob) != 0;

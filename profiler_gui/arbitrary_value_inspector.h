@@ -157,10 +157,13 @@ private:
 
     void setStatus(JobStatus _status);
 
+    void startCollection(profiler::thread_id_t _threadId, profiler::vin_t _valueId
+        , const char* _valueName, profiler::block_id_t _parentBlockId, int _index);
+
     void collectById(profiler::thread_id_t _threadId, profiler::vin_t _valueId
         , profiler::block_id_t _parentBlockId, int _index);
 
-    void collectByName(profiler::thread_id_t _threadId, const std::string _valueName
+    void collectByName(profiler::thread_id_t _threadId, const std::string& _valueName
         , profiler::block_id_t _parentBlockId, int _index);
 
     bool collectByIdForThread(const profiler::BlocksTreeRoot& _threadRoot, profiler::vin_t _valueId
