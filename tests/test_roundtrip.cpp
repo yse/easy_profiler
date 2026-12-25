@@ -241,6 +241,37 @@ TEST_CASE("A second round-trip does not accumulate blocks", "[roundtrip]")
     REQUIRE(easy_test::findBlockIndex(secondProfile, "rt_second_batch") >= 0);
 }
 
+TEST_CASE("A closed child of an unfinished frame cannot leak into the next dump", "[roundtrip][format]")
+{
+    easy_test::drainPending();
+    easy_test::TempFile first("rt_unfinished");
+    easy_test::TempFile second("rt_after_unfinished");
+    const bool tracing = profiler::isEventTracingEnabled();
+    profiler::setEventTracingEnabled(false);
+
+    profiler::setEnabled(true);
+    uint32_t firstCount;
+    {
+        EASY_BLOCK("rt_unfinished_frame");
+        { EASY_BLOCK("rt_closed_child"); }
+        firstCount = profiler::dumpBlocksToFile(first.c_str());
+    }
+
+    // capture() would insert an extra dump between these two captures.
+    profiler::setEnabled(true);
+    { EASY_BLOCK("rt_next_frame"); }
+    const auto secondCount = profiler::dumpBlocksToFile(second.c_str());
+    profiler::setEventTracingEnabled(tracing);
+
+    REQUIRE(firstCount == 0);
+    REQUIRE(secondCount == 1);
+    LoadedProfile profile;
+    easy_test::loadProfile(second.path(), profile);
+    REQUIRE(profile.readerLog.empty());
+    REQUIRE(profile.blocksRead == 1);
+    REQUIRE(easy_test::findBlockIndex(profile, "rt_next_frame") >= 0);
+}
+
 TEST_CASE("An empty capture returns 0 yet still creates the file", "[roundtrip]")
 {
     // Actual behaviour, pinned: dumpBlocksToFile opens the ofstream BEFORE it

@@ -72,7 +72,9 @@ struct BlocksList
 
     void clearClosed()
     {
-        //closedList.clear();
+        // A dump skips serialize() if only children of an unfinished frame remain.
+        if (!closedList.empty())
+            closedList.clear();
         usedMemorySize = 0;
         frameMemorySize = 0;
     }
