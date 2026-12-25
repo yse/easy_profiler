@@ -223,7 +223,10 @@ namespace profiler {
 
         template <DataType dataType>
         const Value<dataType, false>* toValue() const {
-            return m_type == dataType ? static_cast<const Value<dataType, false>*>(this) : nullptr;
+            // Arrays can be read as their first complete element.
+            if (m_type != dataType || m_size < sizeof(typename StdType<dataType>::value_type))
+                return nullptr;
+            return static_cast<const Value<dataType, false>*>(this);
         }
 
         template <class T>

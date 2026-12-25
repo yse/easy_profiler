@@ -478,15 +478,14 @@ void requireEmptyArray(const LoadedProfile& profile, const char* name)
     REQUIRE(value->data_size() == 0);
     REQUIRE(value->toArray<T>() != nullptr);
     REQUIRE(value->toArray<T>()->size() == 0);
+    REQUIRE(value->toValue<T>() == nullptr);
+    REQUIRE(value->toValue<profiler::StdToDataType<T>::data_type>() == nullptr);
 }
 
 } // namespace
 
 TEST_CASE("An empty array of every type has no addressable element", "[values][array][boundary]")
 {
-    // What the GUI relies on when it derives an element count from
-    // data_size(): zero elements, and the array flag intact so that the value
-    // is never read as a scalar either.
     LoadedProfile profile;
 
     easy_test::capture(profile, [] {
@@ -528,9 +527,11 @@ TEST_CASE("An empty array of every type has no addressable element", "[values][a
     REQUIRE(text->data_size() == 0);
     REQUIRE(text->toArray<profiler::DataType::String>() != nullptr);
     REQUIRE(text->toArray<profiler::DataType::String>()->size() == 0);
+    REQUIRE(text->toValue<profiler::DataType::String>() == nullptr);
+    REQUIRE(text->toValue<const char*>() == nullptr);
 }
 
-TEST_CASE("copyTo never writes a partial trailing array element", "[values][array][boundary]")
+TEST_CASE("Array accessors require complete elements", "[values][array][boundary]")
 {
     LoadedProfile profile;
     easy_test::capture(profile, [] {
@@ -564,20 +565,16 @@ TEST_CASE("copyTo never writes a partial trailing array element", "[values][arra
     REQUIRE(destination.canary[0] == 0xa5U);
     REQUIRE(destination.canary[1] == 0xa5U);
     REQUIRE(destination.canary[2] == 0xa5U);
+
+    const uint16_t partialSize = sizeof(int32_t) - 1U;
+    std::memcpy(record + sizeof(profiler::BaseBlockData) + 2U, &partialSize, sizeof(partialSize));
+    REQUIRE(value->toValue<int32_t>() == nullptr);
+    REQUIRE(value->toValue<profiler::DataType::Int32>() == nullptr);
 }
 
 TEST_CASE("toValue and toArray check the array flag asymmetrically", "[values]")
 {
-    // Pins actual behaviour, not desired behaviour.
-    //
-    // toArray() checks BOTH the type and the array flag (serialized_block.h:233):
-    //     return m_isArray && m_type == dataType ? ... : nullptr;
-    // while toValue() checks the type ONLY (serialized_block.h:221):
-    //     return m_type == dataType ? ... : nullptr;
-    //
-    // So an array reads successfully as a scalar and yields its first element,
-    // while a scalar cannot be read as an array. Should a refactoring remove the
-    // asymmetry, this test will say so.
+    // A nonempty array exposes its first element. A scalar has no array view.
     LoadedProfile profile;
 
     easy_test::capture(profile, [] {
@@ -595,6 +592,7 @@ TEST_CASE("toValue and toArray check the array flag asymmetrically", "[values]")
     REQUIRE(array->toArray<int32_t>() != nullptr);
     REQUIRE(array->toValue<int32_t>() != nullptr);
     REQUIRE(array->toValue<int32_t>()->value() == 11);
+    REQUIRE(array->toValue<profiler::DataType::Int32>() == array->toValue<int32_t>());
 
     REQUIRE(scalar->toValue<int32_t>() != nullptr);
     REQUIRE(scalar->toArray<int32_t>() == nullptr);
