@@ -1080,10 +1080,17 @@ TEST_CASE("Malformed arbitrary value fields are rejected", "[robustness][block][
     {
         image.write<uint16_t>(data + dataSizeOffset, 1U);
     }
-    SECTION("value data size exceeds the format limit")
+    SECTION("string length exceeds the record payload")
     {
         image.write<uint16_t>(data + dataSizeOffset,
                               static_cast<uint16_t>(profiler::MAX_BLOCK_DATA_SIZE + 1U));
+        image.write<uint8_t>(data + typeOffset, static_cast<uint8_t>(profiler::DataType::String));
+        image.write<uint8_t>(data + arrayFlagOffset, 1U);
+    }
+    SECTION("array payload contains a partial element")
+    {
+        image.write<uint8_t>(data + typeOffset, static_cast<uint8_t>(profiler::DataType::Int64));
+        image.write<uint8_t>(data + arrayFlagOffset, 1U);
     }
     SECTION("scalar value has the wrong element width")
     {

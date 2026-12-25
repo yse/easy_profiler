@@ -73,6 +73,19 @@ void checkGolden(const char* filename, uint32_t expectedVersion)
     REQUIRE(easy_test::findBlockIndex(profile, "root") >= 0);
 }
 
+void resave(const easy_test::LoadedProfile& profile, const easy_test::TempFile& output)
+{
+    std::stringstream log;
+    const profiler::blocks_t& blocks = profile.blocks;
+    const profiler::block_index_t written = writeTreesToFile(
+        output.c_str(), profile.serializedDescriptors, profile.descriptors, profile.descriptorsCount,
+        profile.threadedTrees, profile.bookmarks,
+        [&blocks](profiler::block_index_t index) -> const profiler::BlocksTree& { return blocks[index]; },
+        profile.beginEndTime.beginTime, profile.beginEndTime.endTime, profile.pid, log);
+    INFO("writer log: " << log.str());
+    REQUIRE(written == profile.blocksRead);
+}
+
 } // namespace
 
 TEST_CASE("Golden profiles preserve every supported wire layout", "[golden][format][legacy]")
@@ -82,9 +95,34 @@ TEST_CASE("Golden profiles preserve every supported wire layout", "[golden][form
     checkGolden("v2_1.prof.hex", profiler::formatVersion());
 }
 
+TEST_CASE("A 2.1 string above the current capture limit survives a re-save", "[golden][legacy][values]")
+{
+    easy_test::TempFile original("golden_v21_string");
+    easy_test::writeBytes(loadHexFixture("v2_1_long_string.prof.hex"), original.path());
+    easy_test::TempFile saved("golden_v21_string_saved");
+    const auto check = [](const easy_test::LoadedProfile& profile) {
+        INFO("reader log: " << profile.readerLog);
+        REQUIRE(profile.readerLog.empty());
+        REQUIRE(profile.version == easy_test::makeVersion(2, 1, 0));
+        REQUIRE(profile.blocksRead == 2);
+        const auto* value = easy_test::findValue(profile, "actual");
+        REQUIRE(value != nullptr);
+        REQUIRE(value->type() == profiler::DataType::String);
+        REQUIRE(value->data_size() == 2822);
+        REQUIRE(std::string(value->data(), value->data_size()) == std::string(2822, 'x'));
+    };
+
+    easy_test::LoadedProfile profile, reloaded;
+    easy_test::loadProfile(original.path(), profile);
+    check(profile);
+    resave(profile, saved);
+    easy_test::loadProfile(saved.path(), reloaded);
+    check(reloaded);
+}
+
 TEST_CASE("A profile written by the real 2.1 writer still opens", "[golden][format][legacy]")
 {
-    // Unlike the fixtures above, this one was produced by building easy_profiler
+    // This fixture was produced by building easy_profiler
     // v2.1.0 and running its writeTreesToStream() - the path behind the GUI's
     // "Save As". That writer declared descriptors_memory_size as the descriptor
     // payload sum PLUS the two-byte record prefixes, so a reader that demands
@@ -166,15 +204,7 @@ TEST_CASE("A profile re-saved six times by the 2.1 writer still opens", "[golden
     // The current writer re-saves what was read, declares the payload sum and
     // reads its own output back.
     easy_test::TempFile resaved("golden_v21_writer_resaved_again");
-    std::stringstream log;
-    const profiler::blocks_t& blocks = profile.blocks;
-    const profiler::block_index_t written = writeTreesToFile(
-        resaved.c_str(), profile.serializedDescriptors, profile.descriptors, profile.descriptorsCount,
-        profile.threadedTrees, profile.bookmarks,
-        [&blocks](profiler::block_index_t index) -> const profiler::BlocksTree& { return blocks[index]; },
-        profile.beginEndTime.beginTime, profile.beginEndTime.endTime, profile.pid, log);
-    INFO("writer log: " << log.str());
-    REQUIRE(written == 1);
+    resave(profile, resaved);
 
     easy_test::ProfImage resavedImage;
     REQUIRE(resavedImage.loadFrom(resaved.path()));

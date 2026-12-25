@@ -855,9 +855,10 @@ static bool validateArbitraryValueRecord(const char* data, uint16_t size)
     std::memcpy(&dataSize, data + dataSizeOffset, sizeof(dataSize));
     const auto encodedType = static_cast<uint8_t>(data[typeOffset]);
     const auto arrayFlag = static_cast<uint8_t>(data[arrayFlagOffset]);
+    // The 2.1 writer could emit values larger than today's capture limit.
+    // The record size bounds the payload on disk.
     if (encodedType >= static_cast<uint8_t>(profiler::DataType::TypesCount) ||
-        arrayFlag > 1U || dataSize > profiler::MAX_BLOCK_DATA_SIZE ||
-        dataSize != size - sizeof(profiler::ArbitraryValue))
+        arrayFlag > 1U || dataSize != size - sizeof(profiler::ArbitraryValue))
         return false;
 
     const size_t elementSize = arbitraryValueElementSize(encodedType);

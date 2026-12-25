@@ -21,3 +21,7 @@ the compounding effect of that spelling: a dump with 17 descriptors and one
 block was loaded and saved six times in a row, so its header declares
 `payloadSum + 12 * descriptors_count` for a descriptor section that holds
 only the payload. The reader must open it like the first save.
+
+`v2_1_long_string.prof.hex` is a dump from v2.1.0. Its `EASY_STRING` call
+recorded 2822 bytes of `x` without a terminator. This exceeds the current
+capture limit but fits in the original value record.
