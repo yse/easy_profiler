@@ -18,6 +18,11 @@ nothing, even though it produces the numbers the user reads in the tables.
 #include <easy/profiler.h>
 #include <easy/reader.h>
 
+#ifndef _WIN32
+#include "profile_manager.h"
+#include "current_thread.h"
+#endif
+
 #include <algorithm>
 #include <limits>
 #include <string>
@@ -224,6 +229,67 @@ TEST_CASE("Each statistics group uses its own middle durations", "[statistics][r
         REQUIRE(first.per_frame_stats->median_duration == midpoint);
     }
 }
+
+#ifndef _WIN32
+TEST_CASE("Switch statistics group by name and refer to the current thread's blocks", "[statistics][cswitch]")
+{
+    const auto recordFrame = [] {
+        EASY_BLOCK("wait_frame");
+        auto& manager = ProfileManager::instance();
+        const auto tid = getCurrentThreadId();
+        const auto start = profiler::timeNow();
+        const auto wait = [&](unsigned begin, unsigned end, const char* name) {
+            manager.beginContextSwitch(tid, start + begin, 7, name, true);
+            manager.endContextSwitch(tid, easy_test::processId(), start + end, true);
+        };
+        wait(1000, 3000, "worker");
+        wait(4000, 5000, "other");
+        wait(6000, 10000, "worker");
+        easy_test::waitForClockToPass(start + 10000);
+    };
+
+    LoadedProfile profile;
+    easy_test::capture(profile, [&] {
+        std::thread worker([&] {
+            EASY_THREAD_SCOPE("wait_worker");
+            recordFrame();
+        });
+        recordFrame();
+        worker.join();
+    }, true);
+    REQUIRE(profile.readerLog.empty());
+    size_t threads = 0;
+    for (const auto& entry : profile.threadedTrees)
+    {
+        const auto& sync = entry.second.sync;
+        if (sync.empty())
+            continue;
+        ++threads;
+        REQUIRE(sync.size() == 3);
+        const auto& first = profile.blocks.at(sync[0]);
+        const auto& other = profile.blocks.at(sync[1]);
+        const auto& last = profile.blocks.at(sync[2]);
+        const auto midpoint = (first.cs->duration() + last.cs->duration()) / 2;
+        for (const auto* stats : {first.per_thread_stats, first.per_frame_stats})
+        {
+            REQUIRE(stats != nullptr);
+            REQUIRE(stats->calls_number == 2);
+            REQUIRE(stats->median_duration == midpoint);
+            REQUIRE(stats->min_duration_block == sync[0]);
+            REQUIRE(stats->max_duration_block == sync[2]);
+        }
+        for (const auto* stats : {other.per_thread_stats, other.per_frame_stats})
+        {
+            REQUIRE(stats != nullptr);
+            REQUIRE(stats->calls_number == 1);
+            REQUIRE(stats->median_duration == other.cs->duration());
+            REQUIRE(stats->min_duration_block == sync[1]);
+            REQUIRE(stats->max_duration_block == sync[1]);
+        }
+    }
+    REQUIRE(threads == 2);
+}
+#endif
 
 TEST_CASE("Children duration does not exceed the parent duration", "[statistics][reader]")
 {

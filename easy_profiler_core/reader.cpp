@@ -466,61 +466,26 @@ static profiler::BlockStatistics* update_statistics(
     const profiler::BlocksTree& _current,
     profiler::block_index_t _current_index,
     profiler::block_index_t _parent_index,
-    const profiler::blocks_t& _blocks,
-    bool _calculate_children = true
+    const profiler::blocks_t& _blocks
 ) {
-    auto duration = _current.node->duration();
+    const auto duration = _current.cs->duration();
     CsStatsMap::key_type key(_current.cs->name());
     auto it = _stats_map.find(key);
     if (it != _stats_map.end())
     {
-        // Update already existing statistics
-
-        // write pointer to statistics into output (this is BlocksTree:: per_thread_stats or per_parent_stats or per_frame_stats)
         auto stats = it->second.stats;
-        auto& durations = it->second.durations;
-
-        ++durations[duration];
-
-        ++stats->calls_number; // update calls number of this block
-        stats->total_duration += duration; // update summary duration of all block calls
-
-        if (_calculate_children)
-        {
-            for (auto i : _current.children)
-                stats->total_children_duration += _blocks[i].node->duration();
-        }
-
-        if (duration > _blocks[stats->max_duration_block].node->duration())
-        {
-            // update max duration
+        ++it->second.durations[duration];
+        ++stats->calls_number;
+        stats->total_duration += duration;
+        if (duration > _blocks[stats->max_duration_block].cs->duration())
             stats->max_duration_block = _current_index;
-            //stats->max_duration = duration;
-        }
-
-        if (duration < _blocks[stats->min_duration_block].node->duration())
-        {
-            // update min duraton
+        if (duration < _blocks[stats->min_duration_block].cs->duration())
             stats->min_duration_block = _current_index;
-            //stats->min_duration = duration;
-        }
-
-        // average duration is calculated inside average_duration() method by dividing total_duration to the calls_number
-
         return stats;
     }
 
-    // This is first time the block appear in the file.
-    // Create new statistics.
     auto stats = new profiler::BlockStatistics(duration, _current_index, _parent_index);
     _stats_map.emplace(key, Stats {stats, duration});
-
-    if (_calculate_children)
-    {
-        for (auto i : _current.children)
-            stats->total_children_duration += _blocks[i].node->duration();
-    }
-
     return stats;
 }
 
@@ -1359,14 +1324,12 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                 }
             }
 
-            // calculate medians for each block
-            calculate_medians_async(pool, per_thread_statistics_cs);
-
             if (!update_progress(progress, 20 + static_cast<int>(67 * i / memory_size), _log))
             {
                 return 0; // Loading interrupted
             }
         }
+        calculate_medians_async(pool, per_thread_statistics_cs);
 
         if (inStream.eof())
             break;
@@ -1720,13 +1683,13 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
                         CsStatsMap frame_stats_cs;
                         do {
 
-                            auto j = root.sync[cs_index];
-                            auto& cs = blocks[j];
-                            if (cs.node->end() < frame.node->begin())
+                            const auto block_index = root.sync[cs_index];
+                            auto& wait = blocks[block_index];
+                            if (wait.cs->end() < frame.node->begin())
                                 continue;
-                            if (cs.node->begin() > frame.node->end())
+                            if (wait.cs->begin() > frame.node->end())
                                 break;
-                            cs.per_frame_stats = update_statistics(frame_stats_cs, cs, cs_index, child_index, blocks);
+                            wait.per_frame_stats = update_statistics(frame_stats_cs, wait, block_index, child_index, blocks);
 
                         } while (++cs_index < root.sync.size());
 
