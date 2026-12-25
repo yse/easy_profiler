@@ -266,6 +266,73 @@ TEST_CASE("A successful re-save reports complete progress", "[writer][progress]"
     REQUIRE(progress.load() == 100);
 }
 
+TEST_CASE("Re-saving reports output failures before announcing completion", "[writer][robustness]")
+{
+    LoadedProfile source;
+    captureSample(source);
+    REQUIRE(source.blocksRead == 5);
+    std::atomic<int> progress(0);
+    std::ostringstream log;
+    const auto save = [&](std::ostream& output)
+    {
+        return writeTreesToStream(progress, output, source.serializedDescriptors, source.descriptors,
+                                  source.descriptorsCount, source.threadedTrees, source.bookmarks,
+                                  [&](profiler::block_index_t i) -> const profiler::BlocksTree& { return source.blocks[i]; },
+                                  source.beginEndTime.beginTime, source.beginEndTime.endTime, source.pid, log);
+    };
+
+    SECTION("The stream is already bad")
+    {
+        std::ostringstream output;
+        output.setstate(std::ios::badbit);
+        REQUIRE(save(output) == 0);
+        REQUIRE(output.str().empty());
+    }
+
+    SECTION("A short write after several blocks")
+    {
+        std::ostringstream complete;
+        REQUIRE(save(complete) == source.blocksRead);
+        progress = 0;
+
+        // Run out of space one byte before the last block ends, before the final signature.
+        std::vector<char> storage(complete.str().size() - sizeof(uint32_t) - 1);
+        struct LimitedBuffer : std::streambuf
+        {
+            explicit LimitedBuffer(std::vector<char>& bytes)
+            {
+                setp(bytes.data(), bytes.data() + bytes.size());
+            }
+        } buffer(storage);
+        std::ostream output(&buffer);
+        REQUIRE(save(output) == 0);
+        REQUIRE(output.bad());
+        REQUIRE(complete.str().compare(0, storage.size(), storage.data(), storage.size()) == 0);
+    }
+
+    SECTION("The final flush fails")
+    {
+        struct FailedFlush : std::stringbuf
+        {
+            int sync() override { return -1; }
+        };
+        for (bool exceptions : {false, true})
+        {
+            CAPTURE(exceptions);
+            FailedFlush buffer;
+            std::ostream output(&buffer);
+            if (exceptions)
+                output.exceptions(std::ios::badbit);
+            REQUIRE(save(output) == 0);
+            REQUIRE_FALSE(buffer.str().empty());
+            REQUIRE(output.bad());
+        }
+    }
+
+    REQUIRE_FALSE(log.str().empty());
+    REQUIRE(progress.load() < 100);
+}
+
 TEST_CASE("Re-saving rejects a descriptor count beyond the table", "[writer][robustness]")
 {
     LoadedProfile source;

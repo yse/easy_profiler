@@ -203,6 +203,8 @@ static void serializeBlocks(std::ostream& output, std::vector<char>& buffer,
         }
 
         write(output, buffer.data(), buffer.size());
+        if (!output)
+            return;
     }
 }
 
@@ -221,6 +223,8 @@ static void serializeContextSwitches(std::ostream& output, std::vector<char>& bu
         memcpy(buffer.data() + sizeof(uint16_t), child.cs, static_cast<size_t>(usedMemorySize));
 
         write(output, buffer.data(), buffer.size());
+        if (!output)
+            return;
     }
 }
 
@@ -243,6 +247,8 @@ static void serializeDescriptors(std::ostream& output, std::vector<char>& buffer
         memcpy(buffer.data() + sizeof(uint16_t), &desc, static_cast<size_t>(usedMemorySize));
 
         write(output, buffer.data(), buffer.size());
+        if (!output)
+            return;
     }
 }
 
@@ -288,49 +294,24 @@ static void serializeBookmarks(std::ostream& output, const profiler::bookmarks_t
 
 //////////////////////////////////////////////////////////////////////////
 
-extern "C" PROFILER_API profiler::block_index_t writeTreesToFile(std::atomic<int>& progress, const char* filename,
-                                                                 const profiler::SerializedData& serialized_descriptors,
-                                                                 const profiler::descriptors_list_t& descriptors,
-                                                                 profiler::block_id_t descriptors_count,
-                                                                 const profiler::thread_blocks_tree_t& trees,
-                                                                 const profiler::bookmarks_t& bookmarks,
-                                                                 profiler::block_getter_fn block_getter,
-                                                                 profiler::timestamp_t begin_time,
-                                                                 profiler::timestamp_t end_time,
-                                                                 profiler::processid_t pid,
-                                                                 std::ostream& log)
+static profiler::block_index_t writeTrees(std::atomic<int>& progress, std::ostream& str,
+                                          const profiler::SerializedData& serialized_descriptors,
+                                          const profiler::descriptors_list_t& descriptors,
+                                          profiler::block_id_t descriptors_count,
+                                          const profiler::thread_blocks_tree_t& trees,
+                                          const profiler::bookmarks_t& bookmarks,
+                                          const profiler::block_getter_fn& block_getter,
+                                          profiler::timestamp_t begin_time,
+                                          profiler::timestamp_t end_time,
+                                          profiler::processid_t pid,
+                                          std::ostream& log)
 {
-    if (!update_progress_write(progress, 0, log))
-        return 0;
-
-    std::ofstream outFile(filename, std::fstream::binary);
-    if (!outFile.is_open())
+    if (!str)
     {
-        log << "Can not open file " << filename;
+        log << "Output stream is not writable";
         return 0;
     }
 
-    // Write data to file
-    auto result = writeTreesToStream(progress, outFile, serialized_descriptors, descriptors, descriptors_count, trees,
-                                     bookmarks, std::move(block_getter), begin_time, end_time, pid, log);
-
-    return result;
-}
-
-//////////////////////////////////////////////////////////////////////////
-
-extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<int>& progress, std::ostream& str,
-                                                                   const profiler::SerializedData& serialized_descriptors,
-                                                                   const profiler::descriptors_list_t& descriptors,
-                                                                   profiler::block_id_t descriptors_count,
-                                                                   const profiler::thread_blocks_tree_t& trees,
-                                                                   const profiler::bookmarks_t& bookmarks,
-                                                                   profiler::block_getter_fn block_getter,
-                                                                   profiler::timestamp_t begin_time,
-                                                                   profiler::timestamp_t end_time,
-                                                                   profiler::processid_t pid,
-                                                                   std::ostream& log)
-{
     if (trees.empty() || serialized_descriptors.empty() || descriptors_count == 0 || begin_time > end_time)
     {
         log << "Nothing to save";
@@ -458,6 +439,9 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
         write(str, selection.blocksCount);
         serializeBlocks(str, buffer, selection.blocks, block_getter, descriptors);
 
+        if (!str)
+            break;
+
         ++i;
         if (!update_progress_write(progress,
                                    40 + static_cast<int>(57U * i / trees.size()), log))
@@ -473,10 +457,84 @@ extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<i
         write(str, EASY_PROFILER_SIGNATURE);
     }
 
-    if (!update_progress_write(progress, 100, log))
+    if (!str.flush())
+    {
+        log << "Failed to write profile";
         return 0;
+    }
 
     return totalBlocks;
+}
+
+//////////////////////////////////////////////////////////////////////////
+
+extern "C" PROFILER_API profiler::block_index_t writeTreesToFile(std::atomic<int>& progress, const char* filename,
+                                                                 const profiler::SerializedData& serialized_descriptors,
+                                                                 const profiler::descriptors_list_t& descriptors,
+                                                                 profiler::block_id_t descriptors_count,
+                                                                 const profiler::thread_blocks_tree_t& trees,
+                                                                 const profiler::bookmarks_t& bookmarks,
+                                                                 profiler::block_getter_fn block_getter,
+                                                                 profiler::timestamp_t begin_time,
+                                                                 profiler::timestamp_t end_time,
+                                                                 profiler::processid_t pid,
+                                                                 std::ostream& log)
+{
+    if (!update_progress_write(progress, 0, log))
+        return 0;
+
+    std::ofstream outFile(filename, std::fstream::binary);
+    if (!outFile.is_open())
+    {
+        log << "Can not open file " << filename;
+        return 0;
+    }
+
+    const auto result = writeTrees(progress, outFile, serialized_descriptors, descriptors, descriptors_count,
+                                   trees, bookmarks, block_getter, begin_time, end_time, pid, log);
+    outFile.close();
+    if (result == 0)
+        return 0;
+    if (!outFile)
+    {
+        log << "Failed to close file " << filename;
+        return 0;
+    }
+
+    return update_progress_write(progress, 100, log) ? result : 0;
+}
+
+//////////////////////////////////////////////////////////////////////////
+
+extern "C" PROFILER_API profiler::block_index_t writeTreesToStream(std::atomic<int>& progress, std::ostream& str,
+                                                                   const profiler::SerializedData& serialized_descriptors,
+                                                                   const profiler::descriptors_list_t& descriptors,
+                                                                   profiler::block_id_t descriptors_count,
+                                                                   const profiler::thread_blocks_tree_t& trees,
+                                                                   const profiler::bookmarks_t& bookmarks,
+                                                                   profiler::block_getter_fn block_getter,
+                                                                   profiler::timestamp_t begin_time,
+                                                                   profiler::timestamp_t end_time,
+                                                                   profiler::processid_t pid,
+                                                                   std::ostream& log)
+{
+    if (!update_progress_write(progress, 0, log))
+        return 0;
+
+    try
+    {
+        const auto result = writeTrees(progress, str, serialized_descriptors, descriptors, descriptors_count,
+                                       trees, bookmarks, block_getter, begin_time, end_time, pid, log);
+        if (result == 0)
+            return 0;
+
+        return update_progress_write(progress, 100, log) ? result : 0;
+    }
+    catch (const std::ios_base::failure& error)
+    {
+        log << "Failed to write profile: " << error.what();
+        return 0;
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////
