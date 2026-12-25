@@ -1,7 +1,18 @@
 cmake_minimum_required(VERSION 3.5...${CMAKE_VERSION})
 project(easy_profiler_install_consumer LANGUAGES CXX)
 
-find_package(easy_profiler 3.0 CONFIG REQUIRED)
+find_package(easy_profiler ${EASY_EXPECTED_VERSION} EXACT CONFIG REQUIRED
+    PATHS "${EASY_PACKAGE_PREFIX}" NO_DEFAULT_PATH)
+
+if (BUILD_SHARED_LIBS)
+    set(expected_type SHARED_LIBRARY)
+else ()
+    set(expected_type STATIC_LIBRARY)
+endif ()
+get_target_property(actual_type easy_profiler::easy_profiler TYPE)
+if (NOT actual_type STREQUAL expected_type)
+    message(FATAL_ERROR "expected ${expected_type} in ${EASY_PACKAGE_PREFIX}, found ${actual_type}")
+endif ()
 
 add_executable(easy_profiler_install_consumer main.cpp)
 target_link_libraries(easy_profiler_install_consumer PRIVATE

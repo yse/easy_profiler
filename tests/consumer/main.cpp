@@ -9,6 +9,8 @@
 
 int main(int argc, char** argv)
 {
+    // Keep the fixture independent of any system context-switch events.
+    profiler::setEventTracingEnabled(false);
     profiler::setEnabled(true);
     for (int i = 0; i < 16; ++i)
     {

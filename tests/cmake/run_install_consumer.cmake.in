@@ -24,7 +24,9 @@ set(configure_command
     -S "@PROJECT_SOURCE_DIR@/tests/consumer"
     -B "${consumer_binary}"
     -G "@CMAKE_GENERATOR@"
-    "-DCMAKE_PREFIX_PATH=${prefix}"
+    "-DEASY_PACKAGE_PREFIX=${prefix}"
+    "-DEASY_EXPECTED_VERSION=@PROJECT_VERSION@"
+    "-DBUILD_SHARED_LIBS=@BUILD_SHARED_LIBS@"
     "-DCMAKE_BUILD_TYPE=@CMAKE_BUILD_TYPE@"
 )
 if (NOT "@CMAKE_GENERATOR_PLATFORM@" STREQUAL "")

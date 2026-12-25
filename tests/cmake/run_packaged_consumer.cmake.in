@@ -8,6 +8,10 @@
 #     absolute rpath of its own and would pass regardless.
 
 set(prefix "@EASY_PROFILER_VERIFY_PACKAGE@")
+set(expected_version "@EASY_PROFILER_VERIFY_VERSION@")
+if (expected_version STREQUAL "")
+    set(expected_version "@PROJECT_VERSION@")
+endif ()
 set(work "@PROJECT_BINARY_DIR@/test-packaged-consumer")
 set(configuration "$ENV{CTEST_CONFIGURATION_TYPE}")
 if (configuration STREQUAL "")
@@ -79,7 +83,9 @@ set(configure_command
     -S "@PROJECT_SOURCE_DIR@/tests/consumer"
     -B "${consumer_binary}"
     -G "@CMAKE_GENERATOR@"
-    "-DCMAKE_PREFIX_PATH=${prefix}"
+    "-DEASY_PACKAGE_PREFIX=${prefix}"
+    "-DEASY_EXPECTED_VERSION=${expected_version}"
+    "-DBUILD_SHARED_LIBS=@BUILD_SHARED_LIBS@"
     "-DCMAKE_BUILD_TYPE=${configuration}"
 )
 if (NOT "@CMAKE_GENERATOR_PLATFORM@" STREQUAL "")
@@ -132,19 +138,34 @@ if (NOT result EQUAL 0)
 endif ()
 
 file(READ "${json}" converted)
-string(FIND "${converted}" "installed_consumer" found)
-if (found EQUAL -1)
-    message(FATAL_ERROR "converted profile does not mention the recorded block")
+if (CMAKE_VERSION VERSION_LESS 3.19)
+    # Older CMake has no JSON parser.
+    string(FIND "${converted}" "installed_consumer" found)
+    if (found EQUAL -1)
+        message(FATAL_ERROR "converted profile does not mention the recorded block")
+    endif ()
+else ()
+    string(JSON threads LENGTH "${converted}" threads)
+    string(JSON blocks LENGTH "${converted}" threads 0 children)
+    if (NOT threads EQUAL 1 OR NOT blocks EQUAL 16)
+        message(FATAL_ERROR "expected one thread with 16 blocks in ${json}")
+    endif ()
+    foreach (index RANGE 0 15)
+        string(JSON name GET "${converted}" threads 0 children ${index} name)
+        if (NOT name STREQUAL "installed_consumer")
+            message(FATAL_ERROR "unexpected block ${index} in ${json}: ${name}")
+        endif ()
+    endforeach ()
 endif ()
 
 execute_process(
-    COMMAND "${prefix}/bin/profiler_reader${tool_suffix}" "${profile}"
+    COMMAND "${prefix}/bin/profiler_reader${tool_suffix}" "${profile}" ""
     OUTPUT_VARIABLE reader_output
     ERROR_VARIABLE reader_output
     RESULT_VARIABLE result
 )
-if (NOT result EQUAL 0)
-    message(FATAL_ERROR "packaged profiler_reader failed: ${result}\n${reader_output}")
+if (NOT result EQUAL 0 OR NOT reader_output MATCHES "(^|\n)Blocks count: 16(\r?\n|$)")
+    message(FATAL_ERROR "expected profiler_reader to read 16 blocks, exit ${result}\n${reader_output}")
 endif ()
 
 message(STATUS "package at ${prefix} is complete, consumable and its tools run in place")

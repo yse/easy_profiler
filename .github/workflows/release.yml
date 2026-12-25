@@ -334,12 +334,14 @@ jobs:
           -DEASY_PROFILER_NO_SAMPLES=ON
           -DBUILD_TESTING=ON
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DBUILD_SHARED_LIBS=${{ endsWith(matrix.name, '-shared') }}
+          -DEASY_PROFILER_VERIFY_VERSION=${{ needs.version-gate.outputs.version }}
           "-DEASY_PROFILER_VERIFY_PACKAGE=$PWD/unpacked/easy_profiler-${{ needs.version-gate.outputs.version }}-${{ matrix.name }}"
 
       - name: Verify the package
         run: >-
           ctest --test-dir build/verify -C RelWithDebInfo
-          --output-on-failure -R packaged_consumer
+          --output-on-failure --no-tests=error -R packaged_consumer
 
   gui-linux:
     name: GUI linux-x86_64
