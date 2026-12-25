@@ -40,7 +40,6 @@ The Apache License, Version 2.0 (the "License");
 
 **/
 
-#include <fstream>
 #include <streambuf>
 
 #include <QSaveFile>
@@ -178,16 +177,22 @@ void FileReader::load(std::stringstream& _stream)
 
     m_thread = std::thread([this] (bool _enableStatistics)
     {
-        std::ofstream cache_file(NETWORK_CACHE_FILE, std::fstream::binary);
-        if (cache_file.is_open())
+        QSaveFile cache(NETWORK_CACHE_FILE);
+        bool cacheWritten = false;
+        if (cache.open(QIODevice::WriteOnly))
         {
-            cache_file << m_stream.str();
-            cache_file.close();
+            const auto bytes = m_stream.str();
+            const auto length = static_cast<qint64>(bytes.size());
+            cacheWritten = cache.write(bytes.data(), length) == length;
         }
 
         const auto size = fillTreesFromStream(m_progress, m_stream, m_beginEndTime, m_serializedBlocks, m_serializedDescriptors,
                                               m_descriptors, m_blocks, m_blocksTree, m_bookmarks, m_descriptorsNumberInFile,
                                               m_version, m_pid, _enableStatistics, m_errorMessage);
+
+        // Without a complete cache, Save must use the profile held in memory.
+        if (size != 0 && cacheWritten && progress() >= 0 && cache.commit())
+            m_filename = NETWORK_CACHE_FILE;
 
         m_size.store(size, std::memory_order_release);
         m_progress.store(100, std::memory_order_release);
