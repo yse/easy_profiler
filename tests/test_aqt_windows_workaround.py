@@ -57,6 +57,19 @@ class FakeAqtTest(unittest.TestCase):
         self.assertIn("skipping 6.12.0", result.stderr)
         self.assertIn("skipping 6.11.3", result.stderr)
 
+    def test_a_readable_index_must_offer_the_required_architecture(self):
+        result = resolve(FAKE_AQT="6.12.0:mingw 6.10.3:ok", FAKE_AQT_LOG=self.log)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "6.10.3\n")
+        self.assertEqual(self.probes(), ["6.12.0", "6.10.3"])
+        self.assertIn("win64_msvc2022_64", result.stderr)
+
+    def test_the_installers_architecture_is_matched_as_a_whole_token(self):
+        result = resolve(FAKE_AQT="6.12.0:ok", AQT_WINDOWS_ARCH="win64_msvc2022")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("win64_msvc2022", result.stderr)
+
     def test_a_network_failure_stops_the_walk_with_aqt_message(self):
         result = resolve(FAKE_AQT="6.12.0:404 6.11.3:ssl 6.10.3:ok", FAKE_AQT_LOG=self.log)
         self.assertEqual(result.returncode, 1)

@@ -2,7 +2,8 @@
 servers. Put tests/support/fake_aqt on PYTHONPATH.
 
 FAKE_AQT lists the releases and what probing each one's package index does,
-as "6.12.0:404 6.10.3:ok" - 404 for a missing index, ssl for a TLS failure.
+as "6.12.0:404 6.10.3:ok" - 404 for a missing index, ssl for a TLS failure,
+mingw for a release without MSVC.
 FAKE_AQT_LISTING=fail makes the version listing itself fail. Every invocation
 is appended to FAKE_AQT_LOG as JSON, with the settings file it was handed.
 
@@ -51,6 +52,9 @@ def main():
     outcome = outcomes[version]
     if outcome == "ok":
         print("win64_llvm_mingw win64_mingw win64_msvc2022_64")
+        return
+    if outcome == "mingw":
+        print("win64_llvm_mingw win64_mingw")
         return
     if outcome == "404":
         print(f"ERROR   : Failed to retrieve file at {url}\n"

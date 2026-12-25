@@ -12,13 +12,15 @@ windows_x86/desktop/qt6_6120/qt6_6120_msvc2022_64/, where Linux and macOS keep
 the flat qt6_6120/qt6_6120/. aqtinstall 3.3.0, the newest on PyPI, still
 builds the flat path for Windows, so it fails with "Failed to locate XML data"
 before it downloads anything. This walks back from the newest Qt 6 release to
-the newest whose package index aqtinstall can read, 6.10.3 today.
+the newest with a readable package index offering AQT_WINDOWS_ARCH
+(win64_msvc2022_64 by default).
 
 This is a workaround for someone else's bug, not a design of this project.
 When an aqtinstall that reads the split layout is on PyPI, delete this file
 and give the Windows jobs the one-liner above. Do not extend it.
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,7 @@ MISSING_INDEX = "server response code: 404"
 
 
 def main():
+    architecture = os.environ.get("AQT_WINDOWS_ARCH", "win64_msvc2022_64")
     with tempfile.TemporaryDirectory() as directory:
         settings = Path(directory, "aqt.ini")
         settings.write_text(PROBE_SETTINGS)
@@ -62,13 +65,16 @@ def main():
         for version in versions:
             index = aqt("--arch", version)
             if index.returncode == 0:
+                if architecture not in index.stdout.split():
+                    print(f"skipping {version}: {architecture} is unavailable", file=sys.stderr)
+                    continue
                 print(version)
                 return
             if MISSING_INDEX not in index.stderr.lower():
                 sys.exit(index.stderr.strip())
             print(f"skipping {version}: aqtinstall cannot read its package "
                   "index", file=sys.stderr)
-    sys.exit("no Qt 6 release has a package index aqtinstall can read")
+    sys.exit(f"no Qt 6 release has a package index offering {architecture} that aqtinstall can read")
 
 
 if __name__ == "__main__":

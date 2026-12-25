@@ -25,6 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  AQT_WINDOWS_ARCH: win64_msvc2022_64
   # Linux packages are built in a container so the glibc floor is a decision
   # rather than a side effect of whichever runner image is current.
   LINUX_BUILD_IMAGE: ubuntu:22.04
@@ -521,14 +522,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: qt
-          key: qt-${{ steps.qt.outputs.version }}-windows-msvc2022_64-base
+          key: qt-${{ steps.qt.outputs.version }}-windows-${{ env.AQT_WINDOWS_ARCH }}-base
 
       - name: Install Qt
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: bash
         run: >-
           python -m aqt install-qt windows desktop '${{ steps.qt.outputs.version }}'
-          win64_msvc2022_64 -O qt
+          "$AQT_WINDOWS_ARCH" -O qt
 
       - name: Configure
         shell: bash
@@ -681,7 +682,7 @@ jobs:
           python -m pip install --quiet aqtinstall
           version=$(python scripts/aqt_windows_workaround.py)
           echo "Qt $version"
-          python -m aqt install-qt windows desktop "$version" win64_msvc2022_64 -O "$PWD/qt"
+          python -m aqt install-qt windows desktop "$version" "$AQT_WINDOWS_ARCH" -O "$PWD/qt"
           test -d "$PWD/qt/$version/msvc2022_64"
           # pwd -W: a Windows path for CMake, where bash's /d/a/... form is
           # only translated on a command line, not in an environment value.
