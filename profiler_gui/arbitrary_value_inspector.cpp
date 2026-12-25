@@ -2261,8 +2261,6 @@ void ArbitraryValuesWidget::onItemChanged(QTreeWidgetItem* _item, int _column)
 
     if (item->checkState(CheckColumn) == Qt::Checked)
     {
-        m_exportToCsvAction->setEnabled(true);
-
         const auto prevSize = m_checkedItems.size();
         if (!item->isArrayItem())
         {
@@ -2364,15 +2362,14 @@ void ArbitraryValuesWidget::onItemChanged(QTreeWidgetItem* _item, int _column)
 
         if (!uncheckedItems.isEmpty())
         {
-            const bool hasCheckedItems = !m_checkedItems.empty();
-            m_exportToCsvAction->setEnabled(hasCheckedItems);
-
             onCollectionsTimeout();
 
             for (auto uncheckedItem : uncheckedItems)
                 uncheckedItem->interrupt();
         }
     }
+
+    m_exportToCsvAction->setEnabled(!m_checkedItems.empty());
 }
 
 void ArbitraryValuesWidget::onCurrentItemChanged(QTreeWidgetItem* _current, QTreeWidgetItem*)
