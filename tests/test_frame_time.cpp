@@ -8,11 +8,13 @@ profiling. A "frame" here is a top-level block: it opens on begin and ends on cl
 #include <catch2/catch_test_macros.hpp>
 
 #include "support/prof_fixture.h"
+#include "support/prof_image.h"
 
 #include <easy/profiler.h>
 
 #include "timestamp_scaling.h"
 
+#include <atomic>
 #include <limits>
 #include <thread>
 
@@ -33,23 +35,36 @@ void runFrames(int count)
 
 } // namespace
 
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-TEST_CASE("000 Conversion works before any capture", "[frametime][performance]")
+TEST_CASE("Concurrent first conversions agree with the capture frequency", "[frametime][threads]")
 {
-    // The README advertises monitoring main-thread fps while profiling is
-    // disabled, so unit conversion has to calibrate on first use instead of
-    // waiting for a capture. The platform cost is paid once per process.
+    // A HUD can request either unit before profiling has ever been enabled.
     const profiler::timestamp_t probe = 1000000;
-    REQUIRE(profiler::toNanoseconds(probe) > 0);
-    REQUIRE(profiler::toMicroseconds(probe) > 0);
+    std::atomic<bool> ready{false};
+    profiler::timestamp_t ns = 0;
+    std::thread worker([&] {
+        ready.store(true);
+        ns = profiler::toNanoseconds(probe);
+    });
+    while (!ready.load())
+        std::this_thread::yield();
+    const auto us = profiler::toMicroseconds(probe);
+    worker.join();
+    REQUIRE(ns > 0);
+    REQUIRE(us > 0);
 
-    profiler::setEnabled(true);
-    profiler::setEnabled(false);
+    easy_test::ProfImage image;
+    REQUIRE(image.captureFrom([] { EASY_BLOCK("clock_probe"); }));
+    const auto hertz = image.read<int64_t>(easy_test::ProfHeader::OffsetCpuFrequency);
+    REQUIRE(hertz > 0);
 
-    REQUIRE(profiler::toNanoseconds(probe) > 0);
-    REQUIRE(profiler::toMicroseconds(probe) > 0);
+    // The header stores ticks per second even on counters calibrated per ms.
+    REQUIRE(ns == probe * 1000000000ULL / hertz);
+    REQUIRE(us == probe * 1000000ULL / hertz);
+    REQUIRE(profiler::toNanoseconds(hertz) == 1000000000ULL);
+    REQUIRE(profiler::toMicroseconds(hertz) == 1000000ULL);
 }
 
+#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
 TEST_CASE("Frame time is reported in real units while profiling is disabled",
           "[frametime][isolated]")
 {

@@ -53,6 +53,7 @@
 #include <future>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <ostream>
 #include <sstream>
 #include "profile_manager.h"
@@ -317,6 +318,20 @@ static int64_t calculate_cpu_frequency()
 }
 #endif
 
+// Frame-time conversions can run concurrently before the first capture.
+// Initialize the counter once, including the measurement itself.
+static int64_t cpuFrequency()
+{
+#ifdef EASY_MAGIC_STATIC_AVAILABLE
+    static const int64_t frequency = calculate_cpu_frequency();
+#else
+    static std::once_flag once;
+    static int64_t frequency = 0;
+    std::call_once(once, [] { frequency = calculate_cpu_frequency(); });
+#endif
+    return frequency;
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 ProfileManager::ProfileManager() :
@@ -325,10 +340,6 @@ ProfileManager::ProfileManager() :
     m_processId(GetProcessId(GetCurrentProcess()))
 #else
     m_processId((processid_t)getpid())
-#endif
-
-#if defined(EASY_CHRONO_CLOCK) || defined(_WIN32)
-    , m_cpuFrequency(calculate_cpu_frequency())
 #endif
 
     , m_descriptorsMemorySize(0)
@@ -348,11 +359,6 @@ ProfileManager::ProfileManager() :
     m_frameCur = 0;
     m_frameMaxReset = false;
     m_frameAvgReset = false;
-
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-    m_cpuFrequency = 0;
-
-#endif
 
 #if !defined(EASY_PROFILER_API_DISABLED) && EASY_OPTION_START_LISTEN_ON_STARTUP != 0
     startListen(profiler::DEFAULT_PORT);
@@ -815,10 +821,8 @@ void ProfileManager::setEnabled(bool isEnable)
 {
     guard_lock_t lock(m_dumpSpin);
 
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
     if (isEnable)
-        ensureCpuFrequency();
-#endif
+        cpuFrequency();
 
     auto time = profiler::clock::now();
     if (m_profilerStatus.exchange(isEnable, std::memory_order_acq_rel) == isEnable)
@@ -1095,9 +1099,9 @@ uint32_t ProfileManager::dumpBlocksToStream(std::ostream& _outputStream, bool _l
 
     // Write CPU frequency to let GUI calculate real time value from CPU clocks
 #if defined(EASY_CHRONO_CLOCK) || defined(_WIN32)
-    write(_outputStream, m_cpuFrequency);
+    write(_outputStream, cpuFrequency());
 #else
-    write(_outputStream, ensureCpuFrequency() * 1000LL);
+    write(_outputStream, cpuFrequency() * 1000LL);
 #endif
 
     // Write begin and end time
@@ -1344,42 +1348,22 @@ static profiler::timestamp_t scaleTicks(profiler::timestamp_t ticks,
 #if defined(EASY_CHRONO_CLOCK) || defined(_WIN32)
 profiler::timestamp_t ProfileManager::ticks2ns(profiler::timestamp_t ticks) const
 {
-    return scaleTicks(ticks, 1000000000ULL, m_cpuFrequency);
+    return scaleTicks(ticks, 1000000000ULL, cpuFrequency());
 }
 
 profiler::timestamp_t ProfileManager::ticks2us(profiler::timestamp_t ticks) const
 {
-    return scaleTicks(ticks, 1000000ULL, m_cpuFrequency);
+    return scaleTicks(ticks, 1000000ULL, cpuFrequency());
 }
 #else
-int64_t ProfileManager::ensureCpuFrequency() const
-{
-    int64_t frequency = m_cpuFrequency.load(std::memory_order_acquire);
-    if (frequency > 0)
-        return frequency;
-
-    const int64_t calculated = calculate_cpu_frequency();
-    int64_t expected = 0;
-    if (m_cpuFrequency.compare_exchange_strong(expected, calculated,
-                                               std::memory_order_release,
-                                               std::memory_order_acquire))
-        return calculated;
-    return expected;
-}
-
-// Calibrating here is what keeps the documented "monitor fps while profiling is
-// disabled" scenario working: an application that never calls setEnabled(true)
-// would otherwise convert every frame time to zero. The platform calibration
-// runs at most once per process and is free on targets that expose a counter
-// frequency directly.
 profiler::timestamp_t ProfileManager::ticks2ns(profiler::timestamp_t ticks) const
 {
-    return scaleTicks(ticks, 1000000ULL, ensureCpuFrequency());
+    return scaleTicks(ticks, 1000000ULL, cpuFrequency());
 }
 
 profiler::timestamp_t ProfileManager::ticks2us(profiler::timestamp_t ticks) const
 {
-    return scaleTicks(ticks, 1000ULL, ensureCpuFrequency());
+    return scaleTicks(ticks, 1000ULL, cpuFrequency());
 }
 #endif
 
@@ -1656,9 +1640,7 @@ void ProfileManager::listen(uint16_t _port)
                 {
                     EASY_LOGMSG("receive MessageType::Request_Start_Capture\n");
 
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-                    ensureCpuFrequency();
-#endif
+                    cpuFrequency();
                     {
                         guard_lock_t lock(m_dumpSpin);
                         const auto time = profiler::clock::now();

@@ -89,20 +89,10 @@ class ProfileManager
 
     const processid_t                     m_processId;
 
-#if defined(EASY_CHRONO_CLOCK) || defined(_WIN32)
-    const int64_t                      m_cpuFrequency;
-#endif
-
     map_of_threads_stacks                   m_threads;
     block_descriptors_t                 m_descriptors;
     descriptors_map_t                m_descriptorsMap;
     uint64_t                  m_descriptorsMemorySize;
-
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-    // Calibrated lazily on first use, including from the const conversion
-    // helpers that a disabled-profiler HUD calls.
-    mutable std::atomic<int64_t>       m_cpuFrequency;
-#endif
 
     profiler::timestamp_t                 m_beginTime;
     profiler::timestamp_t                   m_endTime;
@@ -202,10 +192,6 @@ private:
 
     void enableEventTracer();
     void disableEventTracer();
-
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-    int64_t ensureCpuFrequency() const;
-#endif
 
     static char checkThreadExpired(ThreadStorage& _registeredThread);
 
