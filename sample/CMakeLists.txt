@@ -1,16 +1,6 @@
-set(CPP_FILES
-    main.cpp
-)
-
-set(SOURCES
-    ${CPP_FILES}
-)
-
-link_directories(${CMAKE_SOURCE_DIR}/../bin)
-
-add_executable(profiler_sample ${SOURCES})
+add_executable(profiler_sample main.cpp)
 target_link_libraries(profiler_sample easy_profiler)
 
-add_executable(profiler_sample_disabled_profiler ${SOURCES})
+add_executable(profiler_sample_disabled_profiler main.cpp)
 target_link_libraries(profiler_sample_disabled_profiler easy_profiler)
 target_compile_definitions(profiler_sample_disabled_profiler PRIVATE DISABLE_EASY_PROFILER)
