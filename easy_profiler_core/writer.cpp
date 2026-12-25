@@ -149,18 +149,27 @@ static BlocksRange findRange(const profiler::bookmarks_t& bookmarks, profiler::t
     return range;
 }
 
-static void measureBlock(const profiler::BlocksTree& block, const profiler::block_getter_fn& getter,
-                         const profiler::descriptors_list_t& descriptors, uint64_t& usedMemorySize,
-                         profiler::block_index_t& blocksCount)
+static bool measureBlock(const profiler::BlocksTree& block, const profiler::block_getter_fn& getter,
+                         const profiler::descriptors_list_t& descriptors, profiler::block_id_t descriptors_count,
+                         uint64_t& usedMemorySize, profiler::block_index_t& blocksCount)
 {
+    // Runtime names can refer to aliases after the static table stored in the file.
+    const auto id = block.node->id();
+    if (id >= descriptors.size() || descriptors[id] == nullptr || descriptors[id]->id() >= descriptors_count)
+        return false;
+
     ++blocksCount;
-    if (descriptors[block.node->id()]->type() == profiler::BlockType::Value)
+    if (descriptors[id]->type() == profiler::BlockType::Value)
         usedMemorySize += sizeof(profiler::ArbitraryValue) + block.value->data_size();
     else
         usedMemorySize += sizeof(profiler::SerializedBlock) + strlen(block.node->name()) + 1;
 
     for (auto index : block.children)
-        measureBlock(getter(index), getter, descriptors, usedMemorySize, blocksCount);
+    {
+        if (!measureBlock(getter(index), getter, descriptors, descriptors_count, usedMemorySize, blocksCount))
+            return false;
+    }
+    return true;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -228,19 +237,19 @@ static void serializeContextSwitches(std::ostream& output, std::vector<char>& bu
     }
 }
 
+static size_t descriptorRecordSize(const profiler::SerializedBlockDescriptor& descriptor)
+{
+    return sizeof(descriptor) + strlen(descriptor.name()) + strlen(descriptor.file()) + 2U;
+}
+
 static void serializeDescriptors(std::ostream& output, std::vector<char>& buffer,
                                  const profiler::descriptors_list_t& descriptors,
                                  profiler::block_id_t descriptors_count)
 {
-    const size_t size = std::min(descriptors.size(), static_cast<size_t>(descriptors_count));
-    for (size_t i = 0; i < size; ++i)
+    for (profiler::block_id_t i = 0; i < descriptors_count; ++i)
     {
         const auto& desc = *descriptors[i];
-        if (desc.id() != i)
-            break;
-
-        const auto usedMemorySize = static_cast<uint16_t>(sizeof(profiler::SerializedBlockDescriptor)
-                                                          + strlen(desc.name()) + strlen(desc.file()) + 2);
+        const auto usedMemorySize = static_cast<uint16_t>(descriptorRecordSize(desc));
 
         buffer.resize(usedMemorySize + sizeof(uint16_t));
         unaligned_store16(buffer.data(), usedMemorySize);
@@ -266,9 +275,7 @@ static bool calculateDescriptorsMemorySize(const profiler::descriptors_list_t& d
         if (descriptor == nullptr || descriptor->id() != i)
             return false;
 
-        const size_t recordSize = sizeof(profiler::SerializedBlockDescriptor) +
-                                  strlen(descriptor->name()) +
-                                  strlen(descriptor->file()) + 2U;
+        const size_t recordSize = descriptorRecordSize(*descriptor);
         if (recordSize > std::numeric_limits<uint16_t>::max())
             return false;
 
@@ -318,6 +325,14 @@ static profiler::block_index_t writeTrees(std::atomic<int>& progress, std::ostre
         return 0;
     }
 
+    // Header memory sizes describe payload bytes, excluding uint16_t record prefixes.
+    uint64_t usedMemorySizeDescriptors = 0;
+    if (!calculateDescriptorsMemorySize(descriptors, descriptors_count, usedMemorySizeDescriptors))
+    {
+        log << "Invalid descriptor table";
+        return 0;
+    }
+
     uint64_t usedMemorySize = 0;
     profiler::block_index_t totalBlocks = 0;
     std::vector<ThreadSelection> selections;
@@ -350,7 +365,12 @@ static profiler::block_index_t writeTrees(std::atomic<int>& progress, std::ostre
             if (select(*block.node))
             {
                 selection.blocks.push_back(index);
-                measureBlock(block, block_getter, descriptors, usedMemorySize, selection.blocksCount);
+                if (!measureBlock(block, block_getter, descriptors, descriptors_count,
+                                  usedMemorySize, selection.blocksCount))
+                {
+                    log << "Invalid descriptor table";
+                    return 0;
+                }
             }
         }
 
@@ -386,16 +406,6 @@ static profiler::block_index_t writeTrees(std::atomic<int>& progress, std::ostre
     if (totalBlocks == 0)
     {
         log << "Nothing to save";
-        return 0;
-    }
-
-    // Header memory sizes describe the payload bytes actually emitted below.
-    // The uint16_t record prefixes are on the wire but are not included.
-    uint64_t usedMemorySizeDescriptors = 0;
-    if (!calculateDescriptorsMemorySize(descriptors, descriptors_count,
-                                        usedMemorySizeDescriptors))
-    {
-        log << "Invalid descriptor table";
         return 0;
     }
 

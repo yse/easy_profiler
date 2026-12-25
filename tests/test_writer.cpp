@@ -357,6 +357,63 @@ TEST_CASE("Re-saving rejects a descriptor count beyond the table", "[writer][rob
     REQUIRE(log.str().find("Invalid descriptor table") != std::string::npos);
 }
 
+TEST_CASE("Re-saving rejects missing descriptors and broken runtime aliases before writing", "[writer][robustness]")
+{
+    LoadedProfile source;
+    easy_test::capture(source, [] {
+        EASY_BLOCK("writer_static_parent");
+        const std::string name = "writer_runtime_child";
+        EASY_BLOCK(name.c_str());
+    });
+    REQUIRE(source.readerLog.empty());
+    const auto parent = easy_test::findBlockIndex(source, "writer_static_parent");
+    const auto child = easy_test::findBlockIndex(source, "writer_runtime_child");
+    REQUIRE(parent >= 0);
+    REQUIRE(child >= 0);
+    const auto alias = source.blocks.at(child).node->id();
+    REQUIRE(alias >= source.descriptorsCount);
+    const auto staticId = source.descriptors.at(alias)->id();
+    REQUIRE(staticId > 0);
+
+    bool invalidStaticTable = false;
+    SECTION("A used static descriptor is null")
+    {
+        source.descriptors.at(source.blocks.at(parent).node->id()) = nullptr;
+        invalidStaticTable = true;
+    }
+    SECTION("The descriptor list ends before the declared static count")
+    {
+        source.descriptors.resize(source.descriptorsCount - 1);
+        invalidStaticTable = true;
+    }
+    SECTION("The runtime alias is missing")
+    {
+        source.descriptors.resize(source.descriptorsCount);
+    }
+    SECTION("The runtime alias is null")
+    {
+        source.descriptors.at(alias) = nullptr;
+    }
+    SECTION("The runtime alias references a descriptor outside the saved table")
+    {
+        source.descriptorsCount = staticId;
+    }
+
+    bool visited = false;
+    const auto getter = [&](profiler::block_index_t index) -> const profiler::BlocksTree& {
+        visited = true;
+        return source.blocks.at(index);
+    };
+    std::ostringstream output, log;
+    REQUIRE(writeTreesToStream(output, source.serializedDescriptors, source.descriptors,
+                               source.descriptorsCount, source.threadedTrees, source.bookmarks, getter,
+                               source.beginEndTime.beginTime, source.beginEndTime.endTime, source.pid, log) == 0);
+    REQUIRE(log.str() == "Invalid descriptor table");
+    REQUIRE(output.str().empty());
+    if (invalidStaticTable)
+        REQUIRE_FALSE(visited);
+}
+
 TEST_CASE("Re-saving an empty tree reports nothing to save", "[writer][robustness]")
 {
     LoadedProfile source;
