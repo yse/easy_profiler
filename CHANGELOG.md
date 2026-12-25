@@ -32,8 +32,18 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
 
 ### Fixed
 
-- A saved selection can start exactly on an instantaneous context switch
-  without making the file unreadable.
+- Saved selections include instantaneous events at their start and exclude
+  earlier intervals that end exactly there.
+- The reader can reopen pre-1.3 context switches with short names and
+  2.1 values larger than the current recording limit.
+- Network captures use the actual start time even when the start marker is
+  disabled. A registered thread's wait ends when it resumes, including when
+  implicit thread registration is off.
+- Duration medians use all samples in each group. Frame statistics point to
+  the correct blocks in profiles with multiple threads.
+- The GUI preserves dynamic block names when the descriptor list changes.
+  Saving a profile or snapshot replaces the destination only after a successful
+  write. Cancelling a save or encountering a write error keeps the session open.
 - Dumping while a parent block is open no longer carries its closed children
   into the next capture ([#148](https://github.com/yse/easy_profiler/issues/148)).
 - The chunk size checks now support four-byte alignment
@@ -125,6 +135,9 @@ Version 3.0.0 modernizes the core test, packaging, and safety infrastructure. Th
 
 ### Known issues
 
+- In the value inspector, the Complexity chart and its CSV export can be
+  empty with "all threads" selected in a multithreaded profile. Select a
+  single thread to view its durations.
 - `profiler_gui` does not link against Qt 6.8 on current macOS SDKs: Qt's own
   OpenGL wrapper resolves to `-framework AGL`, which Apple has removed
   ([QTBUG-137687](https://bugreports.qt.io/browse/QTBUG-137687)). Build the GUI
