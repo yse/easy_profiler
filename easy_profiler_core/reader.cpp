@@ -1037,13 +1037,6 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
     const auto total_blocks_count = header.blocks_count;
     descriptors_count = header.descriptors_count;
 
-    if (memory_size > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
-        descriptors_memory_size > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
-    {
-        _log << "Profile declares buffers too large for this platform.";
-        return 0;
-    }
-
     // descriptors_memory_size is not a physical byte count: easy_profiler 2.1
     // and earlier declared it as the size of the buffer the reading side had
     // allocated plus the two-byte record prefixes, and that reader allocated
@@ -1080,6 +1073,12 @@ static profiler::block_index_t fillTreesFromStreamImpl(std::atomic<int>& progres
     }
 
     const uint64_t descriptorsCapacity = std::min(descriptors_memory_size, remainingSize);
+    if (memory_size > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+        descriptorsCapacity > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+    {
+        _log << "Profile declares buffers too large for this platform.";
+        return 0;
+    }
 
     if (cpu_frequency != 0)
     {
