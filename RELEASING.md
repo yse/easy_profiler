@@ -9,10 +9,10 @@ to a person, and the reasoning behind the pipeline's shape.
 | Asset | Who it is for |
 | --- | --- |
 | `easy_profiler-<v>-src.tar.gz`, `.zip` | Packagers. `git archive` output, so the bytes are stable and the untracked working tree cannot leak in. Conan Center and the Bazel Central Registry need exactly this |
-| `easy_profiler-<v>-linux-x86_64-{shared,static}.tar.gz` | Linux consumers. glibc floor 2.35 |
+| `easy_profiler-<v>-linux-x86_64-{shared,static}.tar.gz` | Linux consumers. Built on Ubuntu 22.04 and tested on Ubuntu 26.04 |
 | `easy_profiler-<v>-macos-universal-{shared,static}.tar.gz` | macOS consumers, arm64 and x86_64, deployment target 11.0 |
 | `easy_profiler-<v>-windows-x64-{shared,static}.zip` | Windows consumers. The shared zip carries the PDB |
-| `easy_profiler_gui-<v>-linux-x86_64.tar.gz` | The GUI, self-contained except for X11, OpenGL and glibc. glibc floor 2.35, the same as the SDK packages |
+| `easy_profiler_gui-<v>-linux-x86_64.tar.gz` | The GUI with bundled Qt. Built on Ubuntu 22.04 and tested in a clean Ubuntu 24.04 container |
 | `easy_profiler_gui-<v>-windows-x86_64.zip` | The GUI, self-contained except for the MSVC runtime. The one asset a person checks by hand; see below |
 | `SHA256SUMS` | Everyone |
 
@@ -67,8 +67,9 @@ that contract; the bundle scripts only act on its exit status.
 
 Qt changed the Windows package layout in 6.11. The October 2026 rehearsal
 used aqtinstall 3.3.0, which could only read the older layout. The Windows
-jobs use `scripts/aqt_windows_workaround.py` to find the newest Qt 6 with
-a readable package index. Remove the workaround once aqtinstall can
+jobs use `scripts/aqt_windows_workaround.py` to find the newest Qt 6 whose
+package index lists the architecture in `AQT_WINDOWS_ARCH`. The probe and
+installer both use that setting. Remove the workaround once aqtinstall can
 resolve and install the new layout directly. A network error must stop
 the job instead of silently selecting an older Qt.
 
@@ -211,11 +212,11 @@ invocation.
 
 ### Where the GUI bundle is built
 
-In the `ubuntu:22.04` container, like the SDK packages, so the whole release has
-one glibc floor of 2.35 rather than 2.35 for the libraries and 2.39 for the GUI.
-A GUI that will not start on a machine whose SDK package runs there would be a
-poor thing to explain, and Ubuntu 22.04 is exactly the sort of box a profiler GUI
-gets copied onto.
+The GUI and SDK builds target glibc 2.35 in an `ubuntu:22.04` container.
+The release workflow runs the unpacked artifacts on the newer systems
+listed above. Prebuilt Qt libraries can have their own glibc requirements.
+Before claiming Ubuntu 22.04 as the minimum runtime, run both SDK consumer
+tests and the bundled GUI self-tests on a clean 22.04 system.
 
 The cost is that the container needs a CMake newer than the 3.22.1 that 22.04
 ships, because current Qt requires 3.25 or later, and that Qt comes from
@@ -325,26 +326,21 @@ which compares the compiled binary against `VERSION` itself.
 
 ## How artifacts are verified
 
-Not "the tests passed in CI" — the file that will be downloaded is shown to
-work, on a runner that did not build it.
+The workflow unpacks the SDK on another runner. To repeat the check locally,
+configure with `-DBUILD_TESTING=ON`, `-DEASY_PROFILER_VERIFY_PACKAGE=<unpacked prefix>`
+and `-DBUILD_SHARED_LIBS=ON` for a shared SDK or `OFF` for a static SDK.
+`EASY_PROFILER_VERIFY_VERSION` defaults to the project version. Run
+`ctest -R packaged_consumer --no-tests=error --output-on-failure` in the build directory.
 
-`ctest -L package` with `-DEASY_PROFILER_VERIFY_PACKAGE=<unpacked prefix>`
-runs `easy_profiler.packaged_consumer`, which
+The test checks the package contents and builds `tests/consumer` against
+that prefix. The imported library must have the requested linkage and exact
+version. The consumer checks the library's compiled version and records
+16 blocks. The test runs the packaged reader and converter on that profile.
+It checks the block count from the reader and, with CMake 3.19 or later,
+each block name in the converted JSON.
 
-1. checks the package contains everything a consumer needs;
-2. configures and builds `tests/consumer` against the package, which asserts
-   that the CMake package version and the library binary agree;
-3. runs the package's **own** `bin/profiler_converter` and `bin/profiler_reader`
-   from the unpacked tree on a profile the consumer just wrote.
-
-Step 3 is the one that matters and must never be trimmed as optional. Step 2
-alone is not a package test: the consumer executable carries an absolute rpath
-to the package's `lib/`, so it links and runs even when the shipped tools are
-broken. That is exactly how a wrong install rpath survived in this repository
-while `easy_profiler.install_consumer` stayed green.
-
-Static packages are not affected by rpath, so for them step 2 is the real check
-and a broken package shows up there as a link error.
+Run both tools from the unpacked tree. The consumer has an absolute rpath
+to the package's `lib/` and can still run when the tools have a broken rpath.
 
 ## macOS: quarantine
 

@@ -26,9 +26,6 @@ concurrency:
 
 env:
   AQT_WINDOWS_ARCH: win64_msvc2022_64
-  # Linux packages are built in a container so the glibc floor is a decision
-  # rather than a side effect of whichever runner image is current.
-  LINUX_BUILD_IMAGE: ubuntu:22.04
 
 jobs:
   version-gate:
@@ -151,8 +148,7 @@ jobs:
     name: SDK (${{ matrix.name }})
     needs: version-gate
     runs-on: ${{ matrix.os }}
-    # ubuntu:22.04 holds the glibc floor at 2.35 independently of the runner
-    # image, which matters because ubuntu-22.04 runners retire in April 2027.
+    # Keep the Ubuntu 22.04 toolchain independent of the host runner.
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
@@ -347,8 +343,7 @@ jobs:
     name: GUI linux-x86_64
     needs: version-gate
     runs-on: ubuntu-24.04
-    # The same container as the SDK packages, so the whole release has one
-    # glibc floor; RELEASING.md, "Where the GUI bundle is built".
+    # See "Where the GUI bundle is built" in RELEASING.md for runtime checks.
     container: ubuntu:22.04
     steps:
       # Current Qt requires CMake >= 3.25 and 22.04 ships 3.22.1, so CMake
@@ -493,12 +488,7 @@ jobs:
   gui-windows:
     name: GUI windows-x86_64
     needs: version-gate
-    # Built on the older of the two current Windows images and verified on the
-    # newer, for the same reason the Linux bundle is built in a 22.04 container
-    # and verified on 24.04: the floor is then a decision rather than whatever
-    # the runner happens to be. windows-2022 is the oldest image GitHub still
-    # offers; when it is retired this has to move, and the bundle's floor moves
-    # with it.
+    # Build on the older Windows image and verify on the newer one.
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
