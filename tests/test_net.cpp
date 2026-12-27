@@ -249,11 +249,13 @@ TEST_CASE("Invalid server addresses are rejected", "[net][socket]")
 TEST_CASE("A refused connection leaves the socket disconnected", "[net][socket]")
 {
     const uint16_t port = freePort();
+    CAPTURE(port);
     REQUIRE(port != 0);
 
     EasySocket socket;
     REQUIRE(socket.setAddress("127.0.0.1", port));
     REQUIRE(socket.connect() < 0);
+    REQUIRE(socket.state() == EasySocket::ConnectionState::Disconnected);
     REQUIRE(socket.isDisconnected());
 }
 

@@ -52,7 +52,7 @@ include(Catch)
 # no symbol exports.
 #####################################################################
 function(easy_add_test_target target)
-    cmake_parse_arguments(ARG "NO_DISCOVERY" "TIMEOUT" "SOURCES;DEFINES;LABELS" ${ARGN})
+    cmake_parse_arguments(ARG "NO_DISCOVERY" "TIMEOUT" "SOURCES;DEFINES;LABELS;TEST_PROPERTIES" ${ARGN})
 
     if (NOT ARG_TIMEOUT)
         set(ARG_TIMEOUT 30)
@@ -105,6 +105,7 @@ function(easy_add_test_target target)
             PROPERTIES
                 LABELS "${EASY_TEST_LABELS}"
                 TIMEOUT ${ARG_TIMEOUT}
+                ${ARG_TEST_PROPERTIES}
         )
     endif ()
 endfunction()
@@ -181,9 +182,12 @@ easy_add_test_target(easy_profiler_robustness_tests
         test_reader_robustness.cpp
 )
 
-# The network layer: loopback sockets and protocol structure layout.
+# freePort() releases its socket before connect() or startListen(). Keep other
+# loopback tests from taking that port. On macOS a bound, non-listening socket
+# can cause a timeout instead of the connection refusal we need to exercise.
 easy_add_test_target(easy_profiler_net_tests
     LABELS "net;threads"
+    TEST_PROPERTIES RESOURCE_LOCK easy_profiler_loopback
     SOURCES
         test_net.cpp
         test_net_commands.cpp
@@ -232,6 +236,7 @@ if (EASY_PROFILER_BUILD_COVERAGE_SUITE)
     )
     set_tests_properties(easy_profiler.coverage_suite PROPERTIES
         LABELS "coverage"
+        RESOURCE_LOCK easy_profiler_loopback
         TIMEOUT 180
         ENVIRONMENT
             "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/coverage-profiles/core.profraw"
