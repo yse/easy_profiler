@@ -41,7 +41,6 @@ limitations under the License.
 
 #include <easy/easy_socket.h>
 #include <string.h>
-#include <thread>
 #include <limits>
 #if defined(__QNX__)
 # include <sys/time.h>
@@ -55,7 +54,9 @@ limitations under the License.
 #  undef max
 # endif
 #else
+# include <chrono>
 # include <errno.h>
+# include <poll.h>
 # include <sys/ioctl.h>
 #endif
 
@@ -64,13 +65,22 @@ limitations under the License.
 #if defined(_WIN32)
 const int SOCK_ABORTED = WSAECONNABORTED;
 const int SOCK_RESET = WSAECONNRESET;
+const int SOCK_REFUSED = WSAECONNREFUSED;
 const int SOCK_IN_PROGRESS = WSAEINPROGRESS;
+const int SOCK_ALREADY_IN_PROGRESS = WSAEALREADY;
+// On Windows SO_REUSEADDR lets a second socket bind a port that is actively
+// listened on ("Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE", learn.microsoft.com);
+// SO_EXCLUSIVEADDRUSE is the option that refuses the second bind.
+const int SOCK_LISTENER_ADDRESS_OPTION = SO_EXCLUSIVEADDRUSE;
 #else
 const int SOCK_ABORTED = ECONNABORTED;
 const int SOCK_RESET = ECONNRESET;
+const int SOCK_REFUSED = ECONNREFUSED;
 const int SOCK_IN_PROGRESS = EINPROGRESS;
+const int SOCK_ALREADY_IN_PROGRESS = EALREADY;
 const int SOCK_BROKEN_PIPE = EPIPE;
 const int SOCK_ENOENT = ENOENT;
+const int SOCK_LISTENER_ADDRESS_OPTION = SO_REUSEADDR;
 #endif
 
 const int SEND_BUFFER_SIZE = 64 * 1024 * 1024;
@@ -90,7 +100,11 @@ static int closeSocket(EasySocket::socket_t s)
 
 bool EasySocket::checkSocket(socket_t s) const
 {
-    return s > 0;
+#if defined(_WIN32)
+    return s != INVALID_SOCKET;
+#else
+    return s >= 0;
+#endif
 }
 
 void EasySocket::setBlocking(EasySocket::socket_t s, bool blocking)
@@ -109,6 +123,9 @@ int EasySocket::bind(uint16_t port)
     if (!checkSocket(m_socket))
         return -1;
 
+    const int opt = 1;
+    ::setsockopt(m_socket, SOL_SOCKET, SOCK_LISTENER_ADDRESS_OPTION, (const char*)&opt, sizeof(int));
+
     struct sockaddr_in server_address;
     memset(&server_address, 0, sizeof(server_address));
     server_address.sin_family = AF_INET;
@@ -118,22 +135,43 @@ int EasySocket::bind(uint16_t port)
     return res;
 }
 
+uint16_t EasySocket::boundPort() const
+{
+    if (!checkSocket(m_socket))
+        return 0;
+
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+#if defined(_WIN32)
+    int size = sizeof(address);
+#else
+    socklen_t size = sizeof(address);
+#endif
+    if (::getsockname(m_socket, reinterpret_cast<struct sockaddr*>(&address), &size) != 0)
+        return 0;
+
+    return ntohs(address.sin_port);
+}
+
 void EasySocket::flush()
 {
-    if (m_socket)
+    if (checkSocket(m_socket))
         closeSocket(m_socket);
 
-    if (m_replySocket != m_socket && m_replySocket != 0) {
-        // we do not need to close uninitialized reply socket
+    if (m_replySocket != m_socket && checkSocket(m_replySocket)) {
         closeSocket(m_replySocket);
     }
 
 #if defined(_WIN32)
-    m_socket = 0;
-    m_replySocket = 0;
+    m_socket = INVALID_SOCKET;
+    m_replySocket = INVALID_SOCKET;
 #else
+    m_socket = -1;
+    m_replySocket = -1;
     m_wsaret = 0;
 #endif
+
+    m_state = ConnectionState::Disconnected;
 }
 
 void EasySocket::checkResult(int result)
@@ -156,17 +194,16 @@ void EasySocket::checkResult(int result)
         {
             case SOCK_ABORTED:
             case SOCK_RESET:
+            case SOCK_REFUSED:
 #if !defined(_WIN32)
             case SOCK_BROKEN_PIPE:
             case SOCK_ENOENT:
-#endif
-#if defined (__APPLE__)
-            case ECONNREFUSED:
 #endif
                 m_state = ConnectionState::Disconnected;
                 break;
 
             case SOCK_IN_PROGRESS:
+            case SOCK_ALREADY_IN_PROGRESS:
                 m_state = ConnectionState::Connecting;
                 break;
 
@@ -196,9 +233,6 @@ void EasySocket::init()
 #if !defined(_WIN32)
     m_wsaret = 1;
 #endif
-
-    const int opt = 1;
-    ::setsockopt(m_socket, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(int));
 }
 
 EasySocket::ConnectionState EasySocket::state() const
@@ -273,15 +307,27 @@ int EasySocket::send(const void* buffer, size_t nbytes)
     if (!checkSocket(m_replySocket))
         return -1;
 
+    const char* data = static_cast<const char*>(buffer);
+    size_t total = 0;
+    while (total < nbytes)
+    {
+        const size_t remaining = nbytes - total;
+        const int chunk = remaining > static_cast<size_t>(std::numeric_limits<int>::max())
+                        ? std::numeric_limits<int>::max()
+                        : static_cast<int>(remaining);
 #if defined(_WIN32) || defined(__APPLE__)
-    const int res = ::send(m_replySocket, (const char*)buffer, (int)nbytes, 0);
+        const int result = ::send(m_replySocket, data + total, chunk, 0);
 #else
-    const int res = (int)::send(m_replySocket, buffer, nbytes, MSG_NOSIGNAL);
+        const int result = static_cast<int>(::send(m_replySocket, data + total,
+                                                   static_cast<size_t>(chunk), MSG_NOSIGNAL));
 #endif
+        checkResult(result);
+        if (result <= 0)
+            return total == 0 ? result : static_cast<int>(total);
+        total += static_cast<size_t>(result);
+    }
 
-    checkResult(res);
-
-    return res;
+    return static_cast<int>(total);
 }
 
 int EasySocket::receive(void* buffer, size_t nbytes)
@@ -330,6 +376,12 @@ int EasySocket::accept()
     if (rc <= 0)
         return -1; // there is no connection for accept
 
+    // The listener loops back here when a client disconnects, so without this
+    // the previous connection's descriptor is overwritten and never closed:
+    // one leaked descriptor per client session for the life of the process.
+    if (m_replySocket != m_socket && checkSocket(m_replySocket))
+        closeSocket(m_replySocket);
+
     m_replySocket = ::accept(m_socket, nullptr, nullptr);
     checkResult((int)m_replySocket);
 
@@ -354,70 +406,94 @@ int EasySocket::accept()
 
 bool EasySocket::setAddress(const char* address, uint16_t port)
 {
-    m_server = ::gethostbyname(address);
-    if (m_server == nullptr)
+    m_hasServerAddress = false;
+    if (address == nullptr)
         return false;
 
-    memset((char*)&m_serverAddress, 0, sizeof(m_serverAddress));
-    m_serverAddress.sin_family = AF_INET;
-    memcpy((char*)&m_serverAddress.sin_addr.s_addr, (char*)m_server->h_addr, (size_t)m_server->h_length);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
 
+    struct addrinfo* addresses = nullptr;
+    if (::getaddrinfo(address, nullptr, &hints, &addresses) != 0 || addresses == nullptr)
+        return false;
+
+    const struct addrinfo* selected = addresses;
+    while (selected != nullptr &&
+           (selected->ai_addr == nullptr || selected->ai_addrlen < sizeof(m_serverAddress)))
+    {
+        selected = selected->ai_next;
+    }
+
+    if (selected == nullptr)
+    {
+        ::freeaddrinfo(addresses);
+        return false;
+    }
+
+    memcpy(&m_serverAddress, selected->ai_addr, sizeof(m_serverAddress));
     m_serverAddress.sin_port = htons(port);
+    ::freeaddrinfo(addresses);
+    m_hasServerAddress = true;
 
     return true;
 }
 
-int EasySocket::connect()
+#if !defined(_WIN32)
+static int connectNonBlocking(int socket, const sockaddr_in& address)
 {
-    if (m_server == nullptr || m_socket <= 0)
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
+        return 0;
+    if (errno != EINPROGRESS && errno != EALREADY && errno != EISCONN)
         return -1;
 
-    int res = 0;
-    //TODO: more intelligence
-#if !defined(_WIN32)
-    setBlocking(m_socket, false);
-
-    const int sleepMs = 20;
-    const int waitSec = 1;
-    const int waitMs = waitSec * 1000 / sleepMs;
-
-    for (int counter = 0; counter++ < waitMs;)
+    // A second connect() can report EISCONN even when the pending connection
+    // was refused. Wait for completion and read the actual result from SO_ERROR.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + seconds(1);
+    pollfd fd = {socket, POLLOUT, 0};
+    for (;;)
     {
-        res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
-
-#if defined(__APPLE__)
-        // on Apple, treat EISCONN error as success
-        if (res == -1 && errno == EISCONN)
-        {
-            res = 0;
+        const auto remaining = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        const int ready = remaining > 0 ? ::poll(&fd, 1, static_cast<int>(remaining)) : 0;
+        if (ready > 0)
             break;
-        }
-#endif
-
-        checkResult(res);
-        if (res == 0)
-        {
-            break;
-        }
-
-        if (m_state == ConnectionState::Connecting)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-            continue;
-        }
-
-        if (isDisconnected())
-        {
-            break;
-        }
+        if (ready == 0)
+            errno = ETIMEDOUT;
+        if (errno != EINTR)
+            return -1;
     }
 
-    setBlocking(m_socket, true);
-#else
-    res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
-    checkResult(res);
+    int error = 0;
+    socklen_t size = sizeof(error);
+    if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0)
+        return -1;
+    if (error == 0 && (fd.revents & POLLOUT) != 0)
+        return 0;
+    errno = error != 0 ? error : ECONNABORTED;
+    return -1;
+}
 #endif
 
+int EasySocket::connect()
+{
+    if (!m_hasServerAddress || !checkSocket(m_socket))
+        return -1;
+
+#if !defined(_WIN32)
+    setBlocking(m_socket, false);
+    const int res = connectNonBlocking(m_socket, m_serverAddress);
+    const int error = errno;
+    setBlocking(m_socket, true);
+    if (res != 0)
+        errno = error;
+#else
+    const int res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
+#endif
+
+    m_state = res == 0 ? ConnectionState::Connected : ConnectionState::Disconnected;
     if (res == 0)
     {
         struct timeval tv;

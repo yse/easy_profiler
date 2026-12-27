@@ -85,6 +85,16 @@
 EASY_CONSTEXPR int ChartBound = 2; ///< Top and bottom bounds for chart
 EASY_CONSTEXPR int ChartBounds = ChartBound << 1;
 
+/// Whether _value has something to plot at _index: a scalar only for a
+/// negative index, an array only when that element (element 0 for a negative
+/// index) is inside its payload. The reader accepts zero-element arrays.
+static bool hasElement(const profiler::ArbitraryValue& _value, int _index)
+{
+    if (!_value.isArray())
+        return _index < 0;
+    return std::max(_index, 0) < profiler_gui::valueArraySize(_value);
+}
+
 void gaussFilter(std::vector<QPointF>& _points, int _windowSize, const std::atomic_bool& _interrupt)
 {
     if (_points.size() < 3 || _windowSize < 3 || _interrupt.load(std::memory_order_acquire))
@@ -156,30 +166,6 @@ void medianFilter(std::vector<QPointF>& _points, int _windowSize, const std::ato
     }
 
     _points = std::move(out);
-}
-
-void getChartPoints(const ArbitraryValuesCollection& _collection, Points& _points, qreal& _minValue, qreal& _maxValue)
-{
-    _minValue =  1e300;
-    _maxValue = -1e300;
-    _points.clear();
-
-    const auto& values = _collection.values();
-    if (values.empty())
-        return;
-
-    _points.reserve(values.size());
-    for (auto value : values)
-    {
-        const qreal x = sceneX(value->begin());
-        const qreal y = profiler_gui::value2real(*value);
-        _points.emplace_back(x, y);
-
-        if (y > _maxValue)
-            _maxValue = y;
-        if (y < _minValue)
-            _minValue = y;
-    }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -257,16 +243,7 @@ void ArbitraryValuesCollection::collectValues(ChartType _chartType, profiler::th
     m_chartType = _chartType;
     m_jobType = ValuesJob;
 
-    if (m_chartType == ChartType::Complexity && profiler_gui::is_max(_parentBlockId))
-    {
-        setStatus(Ready);
-        return;
-    }
-
-    if (_valueId == 0)
-        m_worker.enqueue([=] { collectByName(_threadId, _valueName, _parentBlockId, _index); }, m_bInterrupt);
-    else
-        m_worker.enqueue([=] { collectById(_threadId, _valueId, _parentBlockId, _index); }, m_bInterrupt);
+    startCollection(_threadId, _valueId, _valueName, _parentBlockId, _index);
 }
 
 void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, profiler::thread_id_t _threadId, profiler::vin_t _valueId
@@ -282,6 +259,13 @@ void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, pro
     m_chartType = _chartType;
     m_jobType = ValuesJob | PointsJob;
 
+    startCollection(_threadId, _valueId, _valueName, _parentBlockId, _index);
+}
+
+void ArbitraryValuesCollection::startCollection(profiler::thread_id_t _threadId, profiler::vin_t _valueId
+    , const char* _valueName, profiler::block_id_t _parentBlockId, int _index)
+{
+    m_arrayIndex = _index;
     if (m_chartType == ChartType::Complexity && profiler_gui::is_max(_parentBlockId))
     {
         setStatus(Ready);
@@ -289,9 +273,11 @@ void ArbitraryValuesCollection::collectValuesAndPoints(ChartType _chartType, pro
     }
 
     if (_valueId == 0)
-        m_worker.enqueue([=] { collectByName(_threadId, _valueName, _parentBlockId, _index); }, m_bInterrupt);
+        m_worker.enqueue([=, name = std::string(_valueName)] {
+            collectByName(_threadId, name, _parentBlockId);
+        }, m_bInterrupt);
     else
-        m_worker.enqueue([=] { collectById(_threadId, _valueId, _parentBlockId, _index); }, m_bInterrupt);
+        m_worker.enqueue([=] { collectById(_threadId, _valueId, _parentBlockId); }, m_bInterrupt);
 }
 
 bool ArbitraryValuesCollection::calculatePoints(profiler::timestamp_t _beginTime)
@@ -310,7 +296,7 @@ bool ArbitraryValuesCollection::calculatePoints(profiler::timestamp_t _beginTime
 
     m_worker.enqueue([this]
     {
-        getChartPoints(*this, m_points, m_minValue, m_maxValue);
+        rebuildPoints();
         setStatus(Ready);
     }, m_bInterrupt);
 
@@ -334,7 +320,7 @@ void ArbitraryValuesCollection::setStatus(JobStatus _status)
 }
 
 void ArbitraryValuesCollection::collectById(profiler::thread_id_t _threadId, profiler::vin_t _valueId
-    , profiler::block_id_t _parentBlockId, int _index)
+    , profiler::block_id_t _parentBlockId)
 {
     const bool doCalculatePoints = (m_jobType & PointsJob) != 0;
 
@@ -347,7 +333,7 @@ void ArbitraryValuesCollection::collectById(profiler::thread_id_t _threadId, pro
 
             for (const auto& it : EASY_GLOBALS.profiler_blocks)
             {
-                if (!collectByIdForThread(it.second, _valueId, calculatePointsInner, _parentBlockId, _index))
+                if (!collectByIdForThread(it.second, _valueId, calculatePointsInner, _parentBlockId))
                     return;
             }
 
@@ -360,14 +346,14 @@ void ArbitraryValuesCollection::collectById(profiler::thread_id_t _threadId, pro
             }
 
             if (doCalculatePoints && !calculatePointsInner)
-                getChartPoints(*this, m_points, m_minValue, m_maxValue);
+                rebuildPoints();
         }
     }
     else
     {
         const auto t = EASY_GLOBALS.profiler_blocks.find(_threadId);
         if (t != EASY_GLOBALS.profiler_blocks.end() &&
-            !collectByIdForThread(t->second, _valueId, doCalculatePoints, _parentBlockId, _index))
+            !collectByIdForThread(t->second, _valueId, doCalculatePoints, _parentBlockId))
         {
             return;
         }
@@ -388,7 +374,7 @@ void ArbitraryValuesCollection::collectById(profiler::thread_id_t _threadId, pro
 }
 
 bool ArbitraryValuesCollection::collectByIdForThread(const profiler::BlocksTreeRoot& _threadRoot
-    , profiler::vin_t _valueId, bool _calculatePoints, profiler::block_id_t _parentBlockId, int _index)
+    , profiler::vin_t _valueId, bool _calculatePoints, profiler::block_id_t _parentBlockId)
 {
     if (profiler_gui::is_max(_parentBlockId))
     {
@@ -408,23 +394,23 @@ bool ArbitraryValuesCollection::collectByIdForThread(const profiler::BlocksTreeR
             if (value->value_id() != _valueId)
                 continue;
 
-            if (_index >= 0 && (!value->isArray() || profiler_gui::valueArraySize(*value) <= _index))
+            if (!hasElement(*value, m_arrayIndex))
                 continue;
 
             m_values.push_back(value);
             if (_calculatePoints)
-                addPoint(*value, _index);
+                addPoint(*value);
         }
 
         return true;
     }
 
-    return depthFirstSearch(_threadRoot, _calculatePoints, _parentBlockId, _index
+    return depthFirstSearch(_threadRoot, _calculatePoints, _parentBlockId
         , [=] (profiler::vin_t _id, const char*) -> bool { return _id == _valueId; });
 }
 
-void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, const std::string _valueName
-    , profiler::block_id_t _parentBlockId, int _index)
+void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, const std::string& _valueName
+    , profiler::block_id_t _parentBlockId)
 {
     const bool doCalculatePoints = (m_jobType & PointsJob) != 0;
 
@@ -437,7 +423,7 @@ void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, c
 
             for (const auto& it : EASY_GLOBALS.profiler_blocks)
             {
-                if (!collectByNameForThread(it.second, _valueName, calculatePointsInner, _parentBlockId, _index))
+                if (!collectByNameForThread(it.second, _valueName, calculatePointsInner, _parentBlockId))
                     return;
             }
 
@@ -450,14 +436,14 @@ void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, c
             }
 
             if (doCalculatePoints && !calculatePointsInner)
-                getChartPoints(*this, m_points, m_minValue, m_maxValue);
+                rebuildPoints();
         }
     }
     else
     {
         const auto t = EASY_GLOBALS.profiler_blocks.find(_threadId);
         if (t != EASY_GLOBALS.profiler_blocks.end() &&
-            !collectByNameForThread(t->second, _valueName, doCalculatePoints, _parentBlockId, _index))
+            !collectByNameForThread(t->second, _valueName, doCalculatePoints, _parentBlockId))
         {
             return;
         }
@@ -478,7 +464,7 @@ void ArbitraryValuesCollection::collectByName(profiler::thread_id_t _threadId, c
 }
 
 bool ArbitraryValuesCollection::collectByNameForThread(const profiler::BlocksTreeRoot& _threadRoot
-    , const std::string& _valueName, bool _calculatePoints, profiler::block_id_t _parentBlockId, int _index)
+    , const std::string& _valueName, bool _calculatePoints, profiler::block_id_t _parentBlockId)
 {
     if (profiler_gui::is_max(_parentBlockId))
     {
@@ -495,23 +481,23 @@ bool ArbitraryValuesCollection::collectByNameForThread(const profiler::BlocksTre
                 continue;
 
             const auto value = block.value;
-            if (_index >= 0 && (!value->isArray() || profiler_gui::valueArraySize(*value) <= _index))
+            if (!hasElement(*value, m_arrayIndex))
                 continue;
 
             m_values.push_back(value);
             if (_calculatePoints)
-                addPoint(*value, _index);
+                addPoint(*value);
         }
 
         return true;
     }
 
-    return depthFirstSearch(_threadRoot, _calculatePoints, _parentBlockId, _index
+    return depthFirstSearch(_threadRoot, _calculatePoints, _parentBlockId
         , [&_valueName] (profiler::vin_t, const char* _name) -> bool { return _valueName == _name; });
 }
 
 bool ArbitraryValuesCollection::depthFirstSearch(const profiler::BlocksTreeRoot& _threadRoot, bool _calculatePoints
-    , profiler::block_id_t _parentBlockId, int _index, std::function<bool(profiler::vin_t, const char*)> _isSuitableValue)
+    , profiler::block_id_t _parentBlockId, std::function<bool(profiler::vin_t, const char*)> _isSuitableValue)
 {
     if (_threadRoot.children.empty())
         return true;
@@ -548,12 +534,12 @@ bool ArbitraryValuesCollection::depthFirstSearch(const profiler::BlocksTreeRoot&
                 const auto value = block.value;
                 if (_isSuitableValue(value->value_id(), desc.name()))
                 {
-                    if (_index < 0 || (value->isArray() && _index < profiler_gui::valueArraySize(*value)))
+                    if (hasElement(*value, m_arrayIndex))
                     {
                         m_values.push_back(value);
                         if (_calculatePoints)
                         {
-                            const auto val = addPoint(*value, _index);
+                            const auto val = addPoint(*value);
                             if (m_chartType == ChartType::Complexity)
                             {
                                 m_complexityMap[val].push_back(lastMatchedParentDuration);
@@ -592,26 +578,25 @@ bool ArbitraryValuesCollection::depthFirstSearch(const profiler::BlocksTreeRoot&
     return true;
 }
 
-double ArbitraryValuesCollection::addPoint(const profiler::ArbitraryValue& _value, int _index)
+void ArbitraryValuesCollection::rebuildPoints()
 {
-    const auto p = point(_value, _index);
-
-    if (p.y() > m_maxValue)
-        m_maxValue = p.y();
-
-    if (p.y() < m_minValue)
-        m_minValue = p.y();
-
-    m_points.push_back(p);
-
-    return p.y();
+    m_points.reserve(m_values.size());
+    for (auto value : m_values)
+        addPoint(*value, sceneX(value->begin()));
 }
 
-QPointF ArbitraryValuesCollection::point(const profiler::ArbitraryValue& _value, int _index) const
+double ArbitraryValuesCollection::addPoint(const profiler::ArbitraryValue& _value)
 {
-    const qreal x = PROF_MICROSECONDS(qreal(_value.begin() - m_beginTime));
-    const qreal y = profiler_gui::value2real(_value, std::max(_index, 0));
-    return {x, y};
+    return addPoint(_value, PROF_MICROSECONDS(qreal(_value.begin() - m_beginTime)));
+}
+
+double ArbitraryValuesCollection::addPoint(const profiler::ArbitraryValue& _value, qreal _x)
+{
+    const qreal y = profiler_gui::value2real(_value, std::max(m_arrayIndex, 0));
+    m_minValue = std::min(m_minValue, y);
+    m_maxValue = std::max(m_maxValue, y);
+    m_points.emplace_back(_x, y);
+    return y;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1807,7 +1792,13 @@ ArbitraryValuesCollection* ArbitraryTreeWidgetItem::collection()
 
 bool ArbitraryTreeWidgetItem::isArrayItem() const
 {
-    return childCount() != 0;
+    // Not childCount(): an array of zero elements has no child items but is
+    // still an array, and no element of it can be plotted as a scalar. The
+    // index check keeps element items out: they carry their parent's value, so
+    // isArray() is true for them too, and callers use this to mean "cascade to
+    // my children" - an element item has none and must collect itself.
+    return m_value.isArray() && m_value.type() != profiler::DataType::String &&
+           getSelfIndexInArray() < 0;
 }
 
 profiler::block_id_t ArbitraryTreeWidgetItem::getParentBlockId(QTreeWidgetItem* _item) const
@@ -2270,8 +2261,6 @@ void ArbitraryValuesWidget::onItemChanged(QTreeWidgetItem* _item, int _column)
 
     if (item->checkState(CheckColumn) == Qt::Checked)
     {
-        m_exportToCsvAction->setEnabled(true);
-
         const auto prevSize = m_checkedItems.size();
         if (!item->isArrayItem())
         {
@@ -2373,15 +2362,14 @@ void ArbitraryValuesWidget::onItemChanged(QTreeWidgetItem* _item, int _column)
 
         if (!uncheckedItems.isEmpty())
         {
-            const bool hasCheckedItems = !m_checkedItems.empty();
-            m_exportToCsvAction->setEnabled(hasCheckedItems);
-
             onCollectionsTimeout();
 
             for (auto uncheckedItem : uncheckedItems)
                 uncheckedItem->interrupt();
         }
     }
+
+    m_exportToCsvAction->setEnabled(!m_checkedItems.empty());
 }
 
 void ArbitraryValuesWidget::onCurrentItemChanged(QTreeWidgetItem* _current, QTreeWidgetItem*)
@@ -2607,10 +2595,11 @@ void ArbitraryValuesWidget::onExportToCsvClicked(bool)
             const auto header = QString(" ; ;\nname:;%1;\ntimestamp;value;\n").arg(item->text(int_cast(ArbitraryColumns::Name)));
             csv.write(header.toStdString().c_str());
 
-            const auto& values = item->collection()->values();
-            for (auto value : values)
+            const int index = item->collection()->arrayIndex();
+            for (auto value : item->collection()->values())
             {
-                const auto str = QString("%1;%2;\n").arg(value->begin()).arg(profiler_gui::valueString(*value));
+                const auto text = index < 0 ? profiler_gui::valueString(*value) : profiler_gui::valueString(*value, index);
+                const auto str = QString("%1;%2;\n").arg(value->begin()).arg(text);
                 csv.write(str.toStdString().c_str());
             }
         }

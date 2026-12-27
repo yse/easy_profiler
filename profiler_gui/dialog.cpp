@@ -155,7 +155,7 @@ bool Dialog::isNegativeRole(QDialogButtonBox::ButtonRole role) const
 
 void Dialog::createButtons(class QHBoxLayout* buttonBoxLayout, QMessageBox::StandardButtons buttons)
 {
-    for (int i = QMessageBox::FirstButton; i <= QMessageBox::LastButton; ++i)
+    for (unsigned int i = QMessageBox::FirstButton; i <= QMessageBox::LastButton; i <<= 1)
     {
         const auto id = static_cast<QMessageBox::Button>(i);
         if (buttons.testFlag(id))

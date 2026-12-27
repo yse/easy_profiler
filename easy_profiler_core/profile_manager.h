@@ -89,18 +89,10 @@ class ProfileManager
 
     const processid_t                     m_processId;
 
-#if defined(EASY_CHRONO_CLOCK) || defined(_WIN32)
-    const int64_t                      m_cpuFrequency;
-#endif
-
     map_of_threads_stacks                   m_threads;
     block_descriptors_t                 m_descriptors;
     descriptors_map_t                m_descriptorsMap;
     uint64_t                  m_descriptorsMemorySize;
-
-#if !defined(EASY_CHRONO_CLOCK) && !defined(_WIN32)
-    std::atomic<int64_t>               m_cpuFrequency;
-#endif
 
     profiler::timestamp_t                 m_beginTime;
     profiler::timestamp_t                   m_endTime;
@@ -114,6 +106,7 @@ class ProfileManager
     std::atomic_bool                 m_profilerStatus;
     std::atomic_bool          m_isEventTracingEnabled;
     std::atomic_bool             m_isAlreadyListening;
+    std::atomic_bool                 m_isListeningReady;
     std::atomic_bool                  m_frameMaxReset;
     std::atomic_bool                  m_frameAvgReset;
     std::atomic_bool                    m_stopDumping;
@@ -169,6 +162,7 @@ public:
 
     void beginContextSwitch(profiler::thread_id_t _thread_id, profiler::timestamp_t _time, profiler::thread_id_t _target_thread_id, const char* _target_process, bool _lockSpin = true);
     void endContextSwitch(profiler::thread_id_t _thread_id, processid_t _process_id, profiler::timestamp_t _endtime, bool _lockSpin = true);
+    void dropContextSwitch(profiler::thread_id_t _thread_id, bool _lockSpin = true);
     void startListen(uint16_t _port);
     void stopListen();
     bool isListening() const;
@@ -201,8 +195,7 @@ private:
 
     static char checkThreadExpired(ThreadStorage& _registeredThread);
 
-    void storeBlockForce(const profiler::BaseBlockDescriptor* _desc, const char* _runtimeName, ::profiler::timestamp_t& _timestamp);
-    void storeBlockForce2(const profiler::BaseBlockDescriptor* _desc, const char* _runtimeName, ::profiler::timestamp_t _timestamp);
+    void storeBlockForce(const profiler::BaseBlockDescriptor* _desc, const char* _runtimeName, ::profiler::timestamp_t _timestamp);
 
     ThreadStorage& _threadStorage(profiler::thread_id_t _thread_id);
     ThreadStorage* _findThreadStorage(profiler::thread_id_t _thread_id);

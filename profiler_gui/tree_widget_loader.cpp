@@ -101,8 +101,7 @@ void calculateMedians(StatsMap::iterator begin, StatsMap::iterator end)
 
         it->second.stats.median_duration = profiler_gui::calculateMedian(durations);
 
-        decltype(it->second.durations) dummy;
-        dummy.swap(durations);
+        durations.clear();
     }
 }
 
@@ -1795,7 +1794,7 @@ void TreeWidgetLoader::updateStats(
             stat.min_duration_block = index;
         }
 
-        ++durations[duration].count;
+        ++durations[duration];
     }
 }
 

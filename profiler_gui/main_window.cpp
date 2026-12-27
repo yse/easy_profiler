@@ -58,16 +58,16 @@
 *                   : limitations under the License.
 ************************************************************************/
 
-#include <fstream>
 #include <stdlib.h>
+#include <utility>
 
 #include <QApplication>
-#include <QCoreApplication>
 #include <QDebug>
 
 #include <QAction>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDragLeaveEvent>
@@ -75,6 +75,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFontMetricsF>
@@ -106,6 +107,7 @@
 #include "arbitrary_value_inspector.h"
 #include "blocks_graphics_view.h"
 #include "blocks_tree_widget.h"
+#include "descriptor_update.h"
 #include "descriptors_tree_widget.h"
 #include "dialog.h"
 #include "globals.h"
@@ -127,6 +129,55 @@
 namespace {
 
 const int LOADER_TIMER_INTERVAL = 40;
+
+// Preserve the original wire format for an unedited profile. Commit only
+// after reading the complete source and writing every byte.
+QString copyProfile(const QString& sourcePath, const QString& destinationPath)
+{
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly))
+        return source.errorString();
+
+    const auto size = source.size();
+    if (size == 0)
+        return QObject::tr("The source profile is empty.");
+    QSaveFile destination(destinationPath);
+    if (!destination.open(QIODevice::WriteOnly))
+        return destination.errorString();
+
+    char buffer[64 * 1024];
+    while (source.pos() < size)
+    {
+        const auto count = source.read(buffer, sizeof(buffer));
+        if (count < 0)
+            return source.errorString();
+        if (count == 0)
+            return QObject::tr("The source profile was truncated.");
+        if (destination.write(buffer, count) != count)
+            return destination.errorString();
+    }
+    if (source.pos() != size || source.size() != size)
+        return QObject::tr("The source profile changed during the copy.");
+    if (!destination.commit())
+        return destination.errorString();
+    return {};
+}
+
+QStringList availableEncodings()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    return QStringConverter::availableCodecs();
+#else
+    // Older Qt can enumerate only its built-in encodings.
+    QStringList names;
+    for (int i = 0; i <= QStringConverter::LastEncoding; ++i)
+    {
+        const auto encoding = static_cast<QStringConverter::Encoding>(i);
+        names.append(QString::fromLatin1(QStringConverter::nameForEncoding(encoding)));
+    }
+    return names;
+#endif
+}
 
 } // end of namespace <noname>.
 
@@ -333,7 +384,8 @@ void MainWindow::configureSizes()
     w.hide();
 }
 
-MainWindow::MainWindow() : Parent(), m_theme("default"), m_lastAddress("localhost"), m_lastPort(profiler::DEFAULT_PORT)
+MainWindow::MainWindow(const QString& profilePath)
+    : Parent(), m_theme("default"), m_lastAddress("localhost"), m_lastPort(profiler::DEFAULT_PORT)
 {
     { QIcon icon(":/images/logo"); if (!icon.isNull()) QApplication::setWindowIcon(icon); }
 
@@ -878,7 +930,7 @@ MainWindow::MainWindow() : Parent(), m_theme("default"), m_lastAddress("localhos
     {
         QList<QAction*> actions;
 
-        for (const QString& codec : QStringConverter::availableCodecs())
+        for (const QString& codec : availableEncodings())
         {
             action = new QAction(codec, actionGroup);
             action->setData(codec);
@@ -984,11 +1036,8 @@ MainWindow::MainWindow() : Parent(), m_theme("default"), m_lastAddress("localhos
 
     loadGeometry();
 
-    if(QCoreApplication::arguments().size() > 1)
-    {
-        auto opened_filename = QCoreApplication::arguments().at(1);
-        loadFile(opened_filename);
-    }
+    if (!profilePath.isEmpty())
+        loadFile(profilePath);
 
     using profiler_gui::GlobalSignals;
     connect(&EASY_GLOBALS.events, &GlobalSignals::blockStatusChanged, this, &This::onBlockStatusChange);
@@ -1031,27 +1080,7 @@ void MainWindow::dropEvent(QDropEvent* drop_event)
 {
     const auto& urls = drop_event->mimeData()->urls();
     if (!urls.empty())
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Warn user about unsaved network information and suggest to save
-            auto result = Dialog::question(this, "Unsaved session"
-                , "You have unsaved data!\nSave before opening new file?"
-                , QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-
-            if (result == QMessageBox::Yes)
-            {
-                onSaveFileClicked(true);
-            }
-            else if (result != QMessageBox::No)
-            {
-                // User cancelled opening new file
-                return;
-            }
-        }
-
         loadFile(urls.front().toLocalFile());
-    }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1091,98 +1120,74 @@ void MainWindow::onOpenFileClicked(bool)
     else
         filename = action->text();
 
-    if (!filename.isEmpty())
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Warn user about unsaved network information and suggest to save
-            auto result = Dialog::question(this, "Unsaved session"
-                , "You have unsaved data!\nSave before opening new file?"
-                , QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-
-            if (result == QMessageBox::Yes)
-            {
-                onSaveFileClicked(true);
-            }
-            else if (result != QMessageBox::No)
-            {
-                // User cancelled opening new file
-                return;
-            }
-        }
-
-        loadFile(filename);
-    }
+    loadFile(filename);
 }
 
 //////////////////////////////////////////////////////////////////////////
 
 void MainWindow::addFileToList(const QString& filename, bool changeWindowTitle)
 {
-    auto index = m_lastFiles.indexOf(filename, 0);
-    if (index >= 0)
+    const auto index = m_lastFiles.indexOf(filename);
+    if (index < 0)
     {
-        if (index != 0)
+        m_lastFiles.push_front(filename);
+        auto action = new QAction(filename, this);
+        connect(action, &QAction::triggered, this, &This::onOpenFileClicked);
+        m_loadActionMenu->insertAction(m_loadActionMenu->actions().value(0), action);
+        if (m_lastFiles.size() > 10)
         {
-            // This file has been already loaded. Move it to the front.
-            m_lastFiles.move(index, 0);
-            auto fileActions = m_loadActionMenu->actions();
-            auto action = fileActions.at(index);
-            m_loadActionMenu->removeAction(action);
-            m_loadActionMenu->insertAction(fileActions.front(), action);
-            validateLastDir();
+            m_lastFiles.pop_back();
+            delete m_loadActionMenu->actions().back();
         }
-
-        m_bOpenedCacheFile = filename.contains(NETWORK_CACHE_FILE);
-
-        if (changeWindowTitle)
-        {
-            if (m_bOpenedCacheFile)
-                setWindowTitle(QString("%1 - [%2] - UNSAVED network cache file").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(filename));
-            else
-                setWindowTitle(QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(filename));
-        }
-
-        return;
+    }
+    else if (index != 0)
+    {
+        m_lastFiles.move(index, 0);
+        const auto actions = m_loadActionMenu->actions();
+        m_loadActionMenu->insertAction(actions.front(), actions.at(index));
     }
 
-    m_lastFiles.push_front(filename);
     validateLastDir();
-
-    auto action = new QAction(filename, this);
-    connect(action, &QAction::triggered, this, &This::onOpenFileClicked);
-    auto fileActions = m_loadActionMenu->actions();
-    if (fileActions.empty())
-        m_loadActionMenu->addAction(action);
-    else
-        m_loadActionMenu->insertAction(fileActions.front(), action);
-
-    if (m_lastFiles.size() > 10)
-    {
-        // Keep 10 files at the list
-        m_lastFiles.pop_back();
-        m_loadActionMenu->removeAction(fileActions.back());
-        delete fileActions.back();
-    }
-
-    m_bOpenedCacheFile = filename.contains(NETWORK_CACHE_FILE);
-
     if (changeWindowTitle)
     {
-        if (m_bOpenedCacheFile)
-            setWindowTitle(QString("%1 - [%2] - UNSAVED network cache file").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(m_lastFiles.front()));
-        else
-            setWindowTitle(QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE).arg(m_lastFiles.front()));
+        m_currentFile = filename;
+        auto title = QString("%1 - [%2]").arg(profiler_gui::DEFAULT_WINDOW_TITLE, filename);
+        if (QFileInfo(filename).fileName() == NETWORK_CACHE_FILE)
+            title += " - UNSAVED network cache file";
+        setWindowTitle(title);
     }
+}
+
+bool MainWindow::confirmDiscard(const QString& question, std::function<void()> afterSave)
+{
+    if (m_reader.isSaving())
+        return false;
+    if (!m_bNetworkFileRegime && !EASY_GLOBALS.has_local_changes)
+        return true;
+
+    const auto answer = Dialog::question(this, tr("Unsaved session"), question,
+                                         QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+    if (answer != QMessageBox::Yes)
+        return answer == QMessageBox::No;
+
+    onSaveFileClicked(true);
+    if (m_reader.isSaving())
+    {
+        m_afterSave = std::move(afterSave);
+        return false;
+    }
+
+    // A synchronous copy clears both flags only on success.
+    return !m_bNetworkFileRegime && !EASY_GLOBALS.has_local_changes;
 }
 
 void MainWindow::loadFile(const QString& filename)
 {
-    const auto i = filename.lastIndexOf(QChar('/'));
-    const auto j = filename.lastIndexOf(QChar('\\'));
+    if (filename.isEmpty() || !confirmDiscard(tr("You have unsaved data!\nSave before opening a new file?"),
+                                              [this, filename] { loadFile(filename); }))
+        return;
 
-    createProgressDialog(QString("Loading %1...").arg(filename.mid(std::max(i, j) + 1)));
-
+    createProgressDialog(tr("Loading %1...").arg(QFileInfo(filename).fileName()));
     m_readerTimer.start();
     m_reader.load(filename);
 }
@@ -1201,60 +1206,18 @@ void MainWindow::onSaveFileClicked(bool)
     if (m_serializedBlocks.empty())
         return;
 
-    QString lastFile = m_lastFiles.empty() ? QString() : m_lastFiles.front();
-
-    const auto i = lastFile.lastIndexOf(QChar('/'));
-    const auto j = lastFile.lastIndexOf(QChar('\\'));
-    auto k = std::max(i, j);
-
-    QString dir;
-    if (k > 0)
-        dir = lastFile.mid(0, ++k);
-
-    if (m_bNetworkFileRegime)
+    QString dir = m_currentFile;
+    if (m_bNetworkFileRegime || QFileInfo(m_currentFile).fileName() == NETWORK_CACHE_FILE)
     {
-        // Current file is network cache file, use current system time as output file name
-
-        if (!dir.isEmpty())
-            dir += QDateTime::currentDateTime().toString("/yyyy-MM-dd_HH-mm-ss.prof");
-        else
-            dir = QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss.prof");
-    }
-    else if (m_bOpenedCacheFile)
-    {
-        // Opened old network cache file, use it's last modification time as output file name
-
-        QFileInfo fileInfo(lastFile);
-        if (!fileInfo.exists())
-        {
-            // Can not open the file!
-
-            Dialog::warning(this, "Warning"
-                , "Cannot open source file.\nSaving incomplete.", QMessageBox::Close);
-
-            m_lastFiles.pop_front();
-            auto action = m_loadActionMenu->actions().front();
-            m_loadActionMenu->removeAction(action);
-            delete action;
-            validateLastDir();
-            return;
-        }
-
-        if (!dir.isEmpty())
-            dir += fileInfo.lastModified().toString("/yyyy-MM-dd_HH-mm-ss.prof");
-        else
-            dir = fileInfo.lastModified().toString("yyyy-MM-dd_HH-mm-ss.prof");
-    }
-    else
-    {
-        dir = lastFile;
+        const auto time = m_bNetworkFileRegime ? QDateTime::currentDateTime() : QFileInfo(m_currentFile).lastModified();
+        dir = QDir(EASY_GLOBALS.lastFileDir).filePath(time.toString("yyyy-MM-dd_HH-mm-ss.prof"));
     }
 
     auto filename = QFileDialog::getSaveFileName(this, "Save EasyProfiler File", dir, "EasyProfiler File (*.prof);;All Files (*.*)");
     if (filename.isEmpty())
         return;
 
-    if (EASY_GLOBALS.has_local_changes)
+    if (EASY_GLOBALS.has_local_changes || m_currentFile.isEmpty())
     {
         createProgressDialog(tr("Saving file..."));
         m_readerTimer.start();
@@ -1264,85 +1227,27 @@ void MainWindow::onSaveFileClicked(bool)
         return;
     }
 
-    // Check if the same file has been selected
+    if (QFileInfo(m_currentFile) == QFileInfo(filename))
+        return;
+
+    const auto error = copyProfile(m_currentFile, filename);
+    if (!error.isEmpty())
     {
-        QFileInfo fileInfo1(m_bNetworkFileRegime ? QString(NETWORK_CACHE_FILE) : lastFile), fileInfo2(filename);
-        if (fileInfo1.exists() && fileInfo2.exists() && fileInfo1 == fileInfo2)
-        {
-            // Selected the same file - do nothing
-            return;
-        }
+        Dialog::warning(this, "Warning", tr("Cannot save profile.\n%1").arg(error), QMessageBox::Close);
+        return;
     }
+    profileSaved(filename);
+}
 
-    bool inOk = false, outOk = false;
-    int8_t retry1 = -1;
-    while (++retry1 < 4)
-    {
-        std::ifstream inFile(m_bNetworkFileRegime ? NETWORK_CACHE_FILE : lastFile.toStdString().c_str(), std::fstream::binary);
-        if (!inFile.is_open())
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-            continue;
-        }
-
-        inOk = true;
-
-        int8_t retry2 = -1;
-        while (++retry2 < 4)
-        {
-            std::ofstream outFile(filename.toStdString(), std::fstream::binary);
-            if (!outFile.is_open())
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                continue;
-            }
-
-            outFile << inFile.rdbuf();
-            outOk = true;
-            break;
-        }
-
-        break;
-    }
-
-    if (outOk)
-    {
-        if (m_bNetworkFileRegime)
-        {
-            // Remove temporary network cahche file
-            QFile::remove(QString(NETWORK_CACHE_FILE));
-        }
-        else if (m_bOpenedCacheFile)
-        {
-            // Remove old temporary network cahche file
-
-            QFile::remove(lastFile.toStdString().c_str());
-
-            m_lastFiles.pop_front();
-            auto action = m_loadActionMenu->actions().front();
-            m_loadActionMenu->removeAction(action);
-            delete action;
-            validateLastDir();
-        }
-
-        addFileToList(filename);
-
-        m_bNetworkFileRegime = false;
-    }
-    else if (inOk)
-    {
-        Dialog::warning(this, "Warning"
-            , "Cannot open destination file.\nSaving incomplete.", QMessageBox::Close);
-    }
-    else
-    {
-        if (m_bNetworkFileRegime)
-            Dialog::warning(this, "Warning"
-                , "Cannot open network cache file.\nSaving incomplete.", QMessageBox::Close);
-        else
-            Dialog::warning(this, "Warning"
-                , "Cannot open source file.\nSaving incomplete.", QMessageBox::Close);
-    }
+void MainWindow::profileSaved(const QString& filename)
+{
+    // Only the cache created for this capture belongs to us. An explicitly
+    // opened file, even one named like the cache, belongs to the user.
+    if (m_bNetworkFileRegime && !m_currentFile.isEmpty() && QFileInfo(m_currentFile) != QFileInfo(filename))
+        QFile::remove(m_currentFile);
+    m_bNetworkFileRegime = false;
+    EASY_GLOBALS.has_local_changes = false;
+    addFileToList(filename);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1360,15 +1265,17 @@ void MainWindow::clear()
 
     m_serializedBlocks.clear();
     m_serializedDescriptors.clear();
+    m_descriptorsNumberInFile = 0;
 
     m_saveAction->setEnabled(false);
     m_deleteAction->setEnabled(false);
 
-    if (m_bNetworkFileRegime)
-        QFile::remove(QString(NETWORK_CACHE_FILE));
+    if (m_bNetworkFileRegime && !m_currentFile.isEmpty())
+        QFile::remove(m_currentFile);
 
+    m_currentFile.clear();
     m_bNetworkFileRegime = false;
-    m_bOpenedCacheFile = false;
+    EASY_GLOBALS.has_local_changes = false;
 
     setWindowTitle(profiler_gui::DEFAULT_WINDOW_TITLE);
 }
@@ -1659,28 +1566,10 @@ void MainWindow::centerDialogs()
 
 void MainWindow::closeEvent(QCloseEvent* close_event)
 {
-    if (!m_bCloseAfterSave && (m_bNetworkFileRegime || EASY_GLOBALS.has_local_changes))
+    if (!confirmDiscard(tr("You have unsaved data!\nSave before exit?"), [this] { close(); }))
     {
-        // Warn user about unsaved network information and suggest to save
-        const auto result = Dialog::question(this, "Unsaved session"
-            , "You have unsaved data!\nSave before exit?", QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-        
-        if (result == QMessageBox::Yes)
-        {
-            onSaveFileClicked(true);
-            if (m_reader.isSaving() && m_progress != nullptr)
-            {
-                // Wait until finish and close
-                m_bCloseAfterSave = true;
-                close_event->ignore();
-                return;
-            }
-        }
-        else if (result == QMessageBox::Cancel)
-        {
-            close_event->ignore();
-            return;
-        }
+        close_event->ignore();
+        return;
     }
 
     emit EASY_GLOBALS.events.closeEvent();
@@ -2290,7 +2179,7 @@ void MainWindow::onLoadingFinish(profiler::block_index_t& _nblocks)
         }
         else
         {
-            m_bOpenedCacheFile = false;
+            m_currentFile = filename; // Empty if caching failed. Save from the in-memory profile.
             setWindowTitle(QString("%1 - UNSAVED network cache").arg(profiler_gui::DEFAULT_WINDOW_TITLE));
         }
 
@@ -2341,26 +2230,29 @@ void MainWindow::onLoadingFinish(profiler::block_index_t& _nblocks)
     }
 }
 
-void MainWindow::onSavingFinish()
+bool MainWindow::onSavingFinish()
 {
     const auto errorMessage = m_reader.getError();
     if (!errorMessage.isEmpty())
     {
         Dialog::warning(this, "Warning", QString("Cannot save profiled blocks.\n\nReason:\n%1")
             .arg(errorMessage), QMessageBox::Close);
+        return false;
     }
+
+    if (m_reader.isSnapshot())
+        addFileToList(m_reader.filename(), false);
     else
-    {
-        if (!m_reader.isSnapshot())
-            EASY_GLOBALS.has_local_changes = false;
-        addFileToList(m_reader.filename(), !m_reader.isSnapshot());
-    }
+        profileSaved(m_reader.filename());
+    return true;
 }
 
 void MainWindow::onFileReaderTimeout()
 {
     if (m_reader.done())
     {
+        // A modal error dialog runs a nested event loop.
+        m_readerTimer.stop();
         if (m_reader.isLoading())
         {
             profiler::block_index_t nblocks = 0;
@@ -2377,13 +2269,11 @@ void MainWindow::onFileReaderTimeout()
         }
         else if (m_reader.isSaving())
         {
-            onSavingFinish();
+            const auto saved = onSavingFinish();
+            auto afterSave = std::exchange(m_afterSave, {});
             closeProgressDialogAndClearReader();
-            if (m_bCloseAfterSave)
-            {
-                setEnabled(false);
-                QTimer::singleShot(1500, this, &This::close);
-            }
+            if (saved && afterSave)
+                afterSave();
         }
         else
         {
@@ -2398,9 +2288,8 @@ void MainWindow::onFileReaderTimeout()
 
 void MainWindow::onFileReaderCancel()
 {
-    m_readerTimer.stop();
-    m_reader.interrupt();
-    destroyProgressDialog();
+    m_afterSave = {};
+    closeProgressDialogAndClearReader();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -2676,94 +2565,44 @@ void MainWindow::onGetBlockDescriptionsClicked(bool)
         std::stringstream errorMessage;
         if (readDescriptionsFromStream(m_listener.data(), serializedDescriptors, descriptors, errorMessage))
         {
-            // Merge old and new descriptions
-
-            bool cancel = false;
-            const bool doFlush = m_descriptorsNumberInFile > descriptors.size();
-            if (doFlush && !m_serializedBlocks.empty())
+            bool accept = true;
+            if (descriptors.size() < m_descriptorsNumberInFile && !m_serializedBlocks.empty())
             {
-                auto button = Dialog::question(this, "Information",
-                    QString("New blocks description number = %1\nis less than the old one = %2.\nTo avoid possible conflicts\nall profiled data will be deleted.\nContinue?")
-                    .arg(descriptors.size())
-                    .arg(m_descriptorsNumberInFile),
-                    QMessageBox::Yes | QMessageBox::No);
-
-                if (button == QMessageBox::Yes)
-                    clear(); // Clear all contents because new descriptors list conflicts with old one
-                else
-                    cancel = true;
+                accept = Dialog::question(this, "Information",
+                    tr("The new list has fewer block descriptions (%1 instead of %2).\n"
+                       "Continuing will clear all profiled data. Continue?")
+                    .arg(descriptors.size()).arg(m_descriptorsNumberInFile),
+                    QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes;
+                if (accept)
+                    clear();
             }
 
-            if (!cancel)
+            if (accept)
             {
-                if (!doFlush && m_descriptorsNumberInFile < EASY_GLOBALS.descriptors.size())
+                const auto oldCount = m_descriptorsNumberInFile;
+                profiler_gui::updateDescriptors(EASY_GLOBALS.descriptors, m_descriptorsNumberInFile,
+                                                descriptors, EASY_GLOBALS.profiler_blocks, easyBlocksTree);
+                m_serializedDescriptors.swap(serializedDescriptors);
+
+                auto& selected = EASY_GLOBALS.selected_block_id;
+                if (m_descriptorsNumberInFile > oldCount && selected >= oldCount && !profiler_gui::is_max(selected))
                 {
-                    // There are dynamically added descriptors, add them to the new list too
-
-                    auto newnumber = static_cast<decltype(m_descriptorsNumberInFile)>(descriptors.size());
-                    auto size = static_cast<decltype(m_descriptorsNumberInFile)>(EASY_GLOBALS.descriptors.size());
-                    auto diff = newnumber - size;
-                    decltype(newnumber) failnumber = 0;
-
-                    descriptors.reserve(descriptors.size() + EASY_GLOBALS.descriptors.size() - m_descriptorsNumberInFile);
-                    for (auto i = m_descriptorsNumberInFile; i < size; ++i)
-                    {
-                        auto id = EASY_GLOBALS.descriptors[i]->id();
-                        if (id < newnumber)
-                            descriptors.push_back(descriptors[id]);
-                        else
-                            ++failnumber;
-                    }
-
-                    if (failnumber != 0)
-                    {
-                        // There are some errors...
-
-                        // revert changes
-                        descriptors.resize(newnumber);
-
-                        // clear all profiled data to avoid conflicts
-                        auto button = Dialog::question(this, "Information",
-                            "There are errors while merging block descriptions lists.\nTo avoid possible conflicts\nall profiled data will be deleted.\nContinue?",
-                            QMessageBox::Yes | QMessageBox::No);
-
-                        if (button == QMessageBox::Yes)
-                            clear(); // Clear all contents because new descriptors list conflicts with old one
-                        else
-                            cancel = true;
-                    }
-
-                    if (!cancel && diff != 0)
-                    {
-                        for (auto& b : EASY_GLOBALS.gui_blocks)
-                        {
-                            if (b.tree.node->id() >= m_descriptorsNumberInFile)
-                                b.tree.node->setId(b.tree.node->id() + diff);
-                        }
-
-                        m_descriptorsNumberInFile = newnumber;
-                    }
+                    selected += m_descriptorsNumberInFile - oldCount;
+                    emit EASY_GLOBALS.events.selectedBlockIdChanged(selected);
                 }
 
-                if (!cancel)
+                if (m_descTreeDialog.ptr != nullptr)
                 {
-                    EASY_GLOBALS.descriptors.swap(descriptors);
-                    m_serializedDescriptors.swap(serializedDescriptors);
-                    m_descriptorsNumberInFile = static_cast<uint32_t>(EASY_GLOBALS.descriptors.size());
-
-                    if (m_descTreeDialog.ptr != nullptr)
-                    {
 #if EASY_GUI_USE_DESCRIPTORS_DOCK_WINDOW != 0
-                        static_cast<BlockDescriptorsWidget*>(m_descTreeWidget->widget())->build();
+                    static_cast<BlockDescriptorsWidget*>(m_descTreeWidget->widget())->build();
 #endif
-                        m_dialogDescTree->build();
-                        m_descTreeDialog.ptr->raise();
-                        m_descTreeDialog.ptr->setFocus();
-                    }
-                    else
-                    {
-                        onEditBlocksClicked(true);
-                    }
+                    m_dialogDescTree->build();
+                    m_descTreeDialog.ptr->raise();
+                    m_descTreeDialog.ptr->setFocus();
+                }
+                else
+                {
+                    onEditBlocksClicked(true);
                 }
             }
         }

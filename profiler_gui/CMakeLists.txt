@@ -1,12 +1,17 @@
-#set(CMAKE_PREFIX_PATH f:/qt/5.5/5.6/msvc2013_64/lib/cmake)
-
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-find_package(Qt6Widgets)
+# Homebrew installs Widgets and Svg under separate prefixes.
+if (EASY_PROFILER_REQUIRE_GUI)
+    find_package(Qt6Widgets REQUIRED)
+    find_package(Qt6Svg REQUIRED)
+else ()
+    find_package(Qt6Widgets QUIET)
+    find_package(Qt6Svg QUIET)
+endif ()
 
-if (Qt6Widgets_FOUND)
+if (Qt6Widgets_FOUND AND Qt6Svg_FOUND)
     message(STATUS "Using Qt v${Qt6Widgets_VERSION}")
     if (NOT("${CMAKE_BUILD_TYPE}" STREQUAL "Debug") AND WIN32)
         set(APPLICATION_PLATFORM WIN32)
@@ -26,6 +31,7 @@ if (Qt6Widgets_FOUND)
         common_functions.h
         common_functions.cpp
         common_types.h
+        descriptor_update.h
         descriptors_tree_widget.h
         descriptors_tree_widget.cpp
         dialog.h
@@ -87,7 +93,15 @@ if (Qt6Widgets_FOUND)
     )
 
     set_property(TARGET profiler_gui PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+    if (EASY_PROFILER_TOP_LEVEL AND BUILD_TESTING)
+        add_test(NAME easy_profiler.gui.self_test COMMAND profiler_gui --self-test)
+        set_tests_properties(easy_profiler.gui.self_test PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            LABELS gui
+            TIMEOUT 120
+        )
+    endif ()
 else ()
-    message(STATUS "INFO\n\n\tQt6 not found! Generating EasyProfiler projects without GUI.\n")
+    message(STATUS "Qt 6 Widgets or Svg missing. Building without the GUI.")
 endif ()
 

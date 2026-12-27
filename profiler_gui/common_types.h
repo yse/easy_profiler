@@ -56,10 +56,10 @@
 #ifndef EASY_PROFILER__GUI_COMMON_TYPES_H
 #define EASY_PROFILER__GUI_COMMON_TYPES_H
 
-#include <map>
 #include <vector>
 #include <easy/reader.h>
 #include <QObject>
+#include "../easy_profiler_core/median.h"
 
 //////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////
@@ -155,29 +155,7 @@ enum TimeUnits : int8_t
 
 //////////////////////////////////////////////////////////////////////////
 
-class BoolFlagGuard EASY_FINAL
-{
-    bool&    m_ref;
-    bool m_restore;
-
-public:
-
-    explicit BoolFlagGuard(bool& flag) : m_ref(flag), m_restore(!flag) {}
-    explicit BoolFlagGuard(bool& flag, bool value) : m_ref(flag), m_restore(!value) { m_ref = value; }
-    ~BoolFlagGuard() { restore(); }
-
-    void restore() { m_ref = m_restore; }
-};
-
-//////////////////////////////////////////////////////////////////////////
-
-template <class T>
-struct Counter
-{
-    T count = 0;
-};
-
-using DurationsCountMap = std::map<profiler::timestamp_t, Counter<uint32_t> >;
+using profiler::detail::DurationsCountMap;
 
 } // END of namespace profiler_gui.
 

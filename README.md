@@ -1,6 +1,6 @@
-# easy_profiler [![2.1.0](https://img.shields.io/badge/stable-2.1.0-009688.svg)](https://github.com/yse/easy_profiler/releases/tag/v2.1.0) [![3.x.x](https://img.shields.io/badge/latest-3.x.x-f57f17.svg)](https://github.com/yse/easy_profiler)
+# easy_profiler [![stable 2.1.0](https://img.shields.io/badge/stable-2.1.0-009688.svg)](https://github.com/yse/easy_profiler/releases/tag/v2.1.0) [![development 3.0.0](https://img.shields.io/badge/development-3.0.0-f57f17.svg)](https://github.com/yse/easy_profiler)
 
-[![Build Status](https://ci.appveyor.com/api/projects/status/github/yse/easy_profiler?branch=develop&svg=true)](https://ci.appveyor.com/project/yse/easy-profiler/branch/develop)
+[![CI](https://github.com/yse/easy_profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/yse/easy_profiler/actions/workflows/ci.yml)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
@@ -76,7 +76,7 @@ For linking with easy_profiler you can specify path to library.
 
 ### If using CMake
 
-If you are using `cmake` set `CMAKE_PREFIX_PATH` to `lib/cmake/easy_profiler` directory (from [release](https://github.com/yse/easy_profiler/releases) package) and use function `find_package(easy_profiler)` with `target_link_libraries(... easy_profiler)`. 
+If you are using CMake, point `CMAKE_PREFIX_PATH` at the installation prefix (or its `lib/cmake/easy_profiler` directory), call `find_package(easy_profiler CONFIG REQUIRED)`, and link the namespaced target `easy_profiler::easy_profiler`. The legacy `easy_profiler` target still works for linking and for locating the binary with `$<TARGET_FILE:easy_profiler>`.
 
 Example:
 ``` cmake
@@ -87,11 +87,11 @@ set(SOURCES
 )
 
 # CMAKE_PREFIX_PATH should be set to <easy_profiler-release_dir>/lib/cmake/easy_profiler
-find_package(easy_profiler REQUIRED)  # STEP 1 #########################
+find_package(easy_profiler CONFIG REQUIRED)  # STEP 1 ##################
 
 add_executable(my_application ${SOURCES})
 
-target_link_libraries(my_application easy_profiler)  # STEP 2 ##########
+target_link_libraries(my_application PRIVATE easy_profiler::easy_profiler) # STEP 2
 ```
 
 ## Inserting blocks
@@ -230,16 +230,70 @@ void main() {
 
 This will allow you to collect profiling data before profiler_gui connection. profiler_gui will automatically display capturing dialog window after successful connection to the profiled application. 
 
+# Prebuilt packages
+
+Each release attaches source archives, SDK packages for Linux x86_64, macOS
+(universal, arm64 and x86_64) and Windows x64 in static and shared variants, and
+a `SHA256SUMS` file. Every package contains the headers, the library, the CMake
+package config, `profiler_converter`, `profiler_reader`, both licences and a
+`BUILD-INFO.txt` recording the toolchain that produced it.
+
+Binaries are not code signed. On Windows an unsigned executable raises "Windows
+protected your PC": choose *More info*, then *Run anyway*.
+
+**On macOS, download and unpack in a terminal:**
+
+```bash
+$ curl -LO https://github.com/yse/easy_profiler/releases/download/v3.0.0/easy_profiler-3.0.0-macos-universal-shared.tar.gz
+$ tar -xzf easy_profiler-3.0.0-macos-universal-shared.tar.gz
+```
+
+A tarball downloaded in a browser and unpacked by double-clicking marks every
+file inside as quarantined, and Gatekeeper then refuses the library and the
+command-line tools with no useful message. `curl` attaches no quarantine
+attribute and `tar` does not propagate one.
+
+## The GUI application
+
+Releases carry prebuilt GUI bundles for Linux x86_64
+(`easy_profiler_gui-<version>-linux-x86_64.tar.gz`, run `./run.sh`) and
+Windows x64 (`easy_profiler_gui-<version>-windows-x86_64.zip`, run
+`profiler_gui.exe`). Check the asset list for the bundles in each release.
+Each bundle includes an official open-source Qt 6 build under the LGPL v3.
+`licenses/QT_NOTICE.md` names the exact version, and `licenses/THIRD-PARTY-NOTICES.md`
+attributes the code Qt itself embeds.
+
+Where there is no bundle, macOS among them, build the GUI from source as
+described below. CI builds the GUI and runs its self-test with the Qt 6.4.2
+packages from Ubuntu 24.04.
+
 # Build
 
 ## Prerequisites
 
-* CMake 3.0 or higher
+* CMake 3.5 or higher for the core library
 * Compiler with c++11 support
   * for Unix systems: compiler with `thread_local` support is **highly recommended**: _GCC >=4.8_, _Clang >=3.3_
 
-Additional requirements for GUI:
-* Qt 5.3.0 or higher
+Tests are off by default. To run them, configure with `-DBUILD_TESTING=ON`
+and a C++17 compiler. Install Catch2 3.x locally or use CMake 3.14 or newer
+to fetch it. See [the test instructions](tests/README.md) for offline builds.
+
+Additional requirements for the GUI:
+
+* A C++17 compiler and Qt 6 with Widgets and Svg. The SVG plugins render the
+  toolbar icons. On Debian and Ubuntu install
+  `qt6-base-dev qt6-base-dev-tools qt6-svg-dev`.
+* On macOS, **Qt 6.9.2 or newer**. Earlier Qt 6 releases link `-framework AGL`,
+  which Apple removed from the macOS 26 SDK
+  ([QTBUG-137687](https://bugreports.qt.io/browse/QTBUG-137687)). The fix is
+  also in Qt 6.8.4, but that release has no open-source binary packages, so the
+  whole 6.8 line is unusable here. This is a floor, not a pin.
+
+Configure with `-DEASY_PROFILER_REQUIRE_GUI=ON` to make a missing Qt a configure
+error instead of a build that quietly omits the GUI. `profiler_gui --self-test`
+builds the main window, checks its toolbars and exits, which is how a packaged
+GUI is verified.
 
 ## Linux
 
@@ -253,17 +307,23 @@ $ make
 ## MacOS
 
 ```bash
-$ mkdir build
-$ cd build
-$ cmake -DCMAKE_CXX_COMPILER=g++-5 -DCMAKE_C_COMPILER=gcc-5 -DCMAKE_BUILD_TYPE="Release" ..
-$ make
+$ cmake -S . -B build -DCMAKE_BUILD_TYPE="RelWithDebInfo"
+$ cmake --build build --parallel
 ```
+
+For a universal binary, add
+`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0`.
+To build the GUI as well, point `CMAKE_PREFIX_PATH` at a Qt 6.9.2 or newer
+installation - 6.9.2 is the oldest one that links on a current macOS SDK, for
+the AGL reason given under Prerequisites. Homebrew's current Qt qualifies:
+`brew install qtbase qtsvg`, then configure with
+`-DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix qtsvg)"`.
 
 ## Windows
 
 If you are using QtCreator IDE you can just open `CMakeLists.txt` file in root directory.
 If you are using Visual Studio you can generate solution by cmake generator command.
-Examples shows how to generate Win64 solution for Visual Studio 2013. To generate for another version use proper cmake generator (-G "name of generator").
+Examples shows how to generate Win64 solution for Visual Studio 2022. To generate for another version use proper cmake generator (-G "name of generator").
 
 ### Way 1
 Specify path to cmake scripts in Qt6 dir (usually in lib/cmake subdir) and execute cmake generator command,
@@ -271,17 +331,15 @@ for example:
 ```batch
 $ mkdir build
 $ cd build
-$ cmake -DCMAKE_PREFIX_PATH="C:\Qt\6.7.2\msvc2013_64\lib\cmake" .. -G "Visual Studio 12 2013 Win64"
+$ cmake -DCMAKE_PREFIX_PATH="C:\Qt\<version>\msvc2022_64\lib\cmake" .. -G "Visual Studio 17 2022" -A x64
 ```
 
 ### Way 2
-Create system variable "Qt6Widgets_DIR" and set it's value to "[path-to-Qt6-binaries]\lib\cmake\Qt6Widgets".
-For example, "C:\Qt\5.3\msvc2013_64\lib\cmake\Qt6Widgets".
-And then run cmake generator as follows:
+Set the `CMAKE_PREFIX_PATH` environment variable to your Qt installation,
+for example `C:\Qt\<version>\msvc2022_64`. Then run the generator:
+
 ```batch
-$ mkdir build
-$ cd build
-$ cmake .. -G "Visual Studio 12 2013 Win64"
+$ cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 ```
 
 ## QNX
@@ -320,7 +378,12 @@ struct EasyFileHeader {
 
 ## Migration 2.x --> 3.x
 
-There are some functions in the 2.x release that conflicts with system functions, for example `now()`. You can find more details in the related [issue](https://github.com/yse/easy_profiler/issues/215) and [PR](https://github.com/yse/easy_profiler/pull/188)
+Some functions in the 2.x release conflict with system functions, for example `now()`. You can find more details in the related [issue](https://github.com/yse/easy_profiler/issues/215) and [PR](https://github.com/yse/easy_profiler/pull/188).
+
+Applications must be recompiled for 3.0. The conflicting API names were changed:
+`now()` became `timeNow()`, while `versionMajor()`, `versionMinor()`,
+`versionPatch()`, `version()`, and `versionName()` became their `apiVersion*()`
+counterparts.
 
 # License
 

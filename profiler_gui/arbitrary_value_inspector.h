@@ -124,6 +124,7 @@ private:
     std::atomic_bool       m_bInterrupt;
     ChartType               m_chartType;
     uint8_t                   m_jobType;
+    int               m_arrayIndex = -1;
 
 public:
 
@@ -132,6 +133,7 @@ public:
 
     ChartType chartType() const;
     const ArbitraryValues& values() const;
+    int arrayIndex() const { return m_arrayIndex; }
     const ComplexityValuesMap& complexityMap() const;
     const Points& points() const;
     JobStatus status() const;
@@ -157,24 +159,28 @@ private:
 
     void setStatus(JobStatus _status);
 
-    void collectById(profiler::thread_id_t _threadId, profiler::vin_t _valueId
-        , profiler::block_id_t _parentBlockId, int _index);
+    void startCollection(profiler::thread_id_t _threadId, profiler::vin_t _valueId
+        , const char* _valueName, profiler::block_id_t _parentBlockId, int _index);
 
-    void collectByName(profiler::thread_id_t _threadId, const std::string _valueName
-        , profiler::block_id_t _parentBlockId, int _index);
+    void collectById(profiler::thread_id_t _threadId, profiler::vin_t _valueId
+        , profiler::block_id_t _parentBlockId);
+
+    void collectByName(profiler::thread_id_t _threadId, const std::string& _valueName
+        , profiler::block_id_t _parentBlockId);
 
     bool collectByIdForThread(const profiler::BlocksTreeRoot& _threadRoot, profiler::vin_t _valueId
-        , bool _calculatePoints, profiler::block_id_t _parentBlockId, int _index);
+        , bool _calculatePoints, profiler::block_id_t _parentBlockId);
 
     bool collectByNameForThread(const profiler::BlocksTreeRoot& _threadRoot, const std::string& _valueName
-        , bool _calculatePoints, profiler::block_id_t _parentBlockId, int _index);
+        , bool _calculatePoints, profiler::block_id_t _parentBlockId);
 
     bool depthFirstSearch(const profiler::BlocksTreeRoot& _threadRoot, bool _calculatePoints
-        , profiler::block_id_t _parentBlockId, int _index
+        , profiler::block_id_t _parentBlockId
         , std::function<bool(profiler::vin_t, const char*)> _isSuitableValue);
 
-    double addPoint(const profiler::ArbitraryValue& _value, int _index);
-    QPointF point(const profiler::ArbitraryValue& _value, int _index) const;
+    double addPoint(const profiler::ArbitraryValue& _value);
+    double addPoint(const profiler::ArbitraryValue& _value, qreal _x);
+    void rebuildPoints();
 
 }; // end of class ArbitraryValuesCollection.
 

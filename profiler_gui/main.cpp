@@ -49,7 +49,12 @@
 ************************************************************************/
 
 #include <chrono>
+#include <cstdio>
+#include <QAction>
 #include <QApplication>
+#include <QIcon>
+#include <QImageReader>
+#include <QToolBar>
 #include "main_window.h"
 #include "globals.h"
 #include "thread_pool.h"
@@ -57,6 +62,110 @@
 #if defined(_WIN32) && defined (_BUILD_RELEASE_)
 #pragma comment(linker, "/SUBSYSTEM:windows /ENTRY:mainCRTStartup")
 #endif
+
+namespace {
+
+// An icon is asked for a pixmap rather than for availableSizes(): a scalable
+// SVG icon served by Qt's SVG icon engine reports no available sizes at all,
+// which is correct and says nothing about whether it renders.
+bool rendersAtAll(const QIcon& icon)
+{
+    return !icon.isNull() && !icon.pixmap(QSize(16, 16)).isNull();
+}
+
+// Every icon in the application is an SVG resource, which Qt reads through a
+// plugin it loads at run time. A bundle missing that plugin starts normally and
+// draws empty toolbars with no diagnostic, so it is checked directly rather
+// than inferred from any one icon.
+QString checkSvgSupport()
+{
+    if (!QImageReader::supportedImageFormats().contains(QByteArrayLiteral("svg")))
+    {
+        return QStringLiteral("Qt cannot read SVG; the Qt SVG image plugin is missing");
+    }
+
+    if (!rendersAtAll(QIcon(QStringLiteral(":/images/logo"))))
+    {
+        return QStringLiteral("the application icon does not render");
+    }
+
+    return QString();
+}
+
+// Returns what is wrong with the window, or an empty string when it is healthy.
+//
+// Counts icons rather than demanding that every one render: one icon with a bad
+// resource path is a cosmetic defect in a single widget, while a bundle without
+// the SVG plugin loses all of them at once. Anything that does not render is
+// reported either way.
+QString checkMainWindow(const MainWindow& window)
+{
+    const QList<QToolBar*> toolbars = window.findChildren<QToolBar*>();
+    if (toolbars.isEmpty())
+    {
+        return QStringLiteral("no toolbars were created");
+    }
+
+    int renderable = 0;
+    for (const QToolBar* toolbar : toolbars)
+    {
+        for (const QAction* action : toolbar->actions())
+        {
+            if (action->icon().isNull())
+            {
+                continue;
+            }
+            if (!rendersAtAll(action->icon()))
+            {
+                std::fprintf(stderr, "warning: the icon of action \"%s\" does not render\n",
+                             qPrintable(action->text()));
+                continue;
+            }
+            ++renderable;
+        }
+    }
+
+    // The toolbars carry about a dozen icons between them.
+    if (renderable < 8)
+    {
+        return QStringLiteral("only %1 toolbar icons render").arg(renderable);
+    }
+
+    return QString();
+}
+
+// Builds the main window, lets it settle and reports whether it is usable.
+// This is what a release job runs against a deployed bundle.
+int runSelfTest()
+{
+    QString problem = checkSvgSupport();
+
+    if (problem.isEmpty())
+    {
+        MainWindow window;
+        if (QApplication::activeModalWidget())
+        {
+            problem = QStringLiteral("a modal dialog blocked startup");
+        }
+        else
+        {
+            window.show();
+            QApplication::processEvents();
+            problem = checkMainWindow(window);
+        }
+    }
+
+    if (!problem.isEmpty())
+    {
+        std::fprintf(stderr, "profiler_gui self-test failed: %s\n", qPrintable(problem));
+        return 1;
+    }
+
+    std::fprintf(stdout, "profiler_gui self-test passed\n");
+    return 0;
+}
+
+} // namespace
 
 int main(int argc, char **argv)
 {
@@ -71,7 +180,13 @@ int main(int argc, char **argv)
     // Instanciate easy globals after QApplication to allow creation of global fonts, and on the main thread to avoid data races
     profiler_gui::Globals::instance();
 
-    MainWindow window;
+    const auto arguments = QApplication::arguments();
+    if (arguments.contains(QStringLiteral("--self-test")))
+    {
+        return runSelfTest();
+    }
+
+    MainWindow window(arguments.value(1));
     window.show();
 
     return app.exec();

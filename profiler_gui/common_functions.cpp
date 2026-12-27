@@ -52,8 +52,10 @@
 *                   : limitations under the License.
 ************************************************************************/
 
+#include <QByteArray>
 #include <QList>
 #include <QTreeWidgetItem>
+#include <limits>
 #include "common_functions.h"
 
 template <class T>
@@ -81,6 +83,21 @@ inline EASY_CONSTEXPR_FCN uint16_t sizeOf() {
     return static_cast<uint16_t>(sizeof(typename profiler::StdType<type>::value_type));
 }
 
+/** Build a QString out of a DataType::String payload.
+
+The payload length is whatever the profile recorded. EASY_STRING(name, text, len)
+stores exactly len bytes and explicitly permits the caller to leave out the
+trailing zero, so such a payload must never reach anything that calls strlen()
+on it - QString(const char*) included. Text recorded through EASY_TEXT does carry
+its terminator, and for those payloads this yields exactly the same string.
+*/
+static QString stringValueToString(const profiler::ArbitraryValue& _serializedValue)
+{
+    const char* data = _serializedValue.data();
+    const auto length = qstrnlen(data, _serializedValue.data_size());
+    return QString::fromUtf8(data, static_cast<int>(length));
+}
+
 static QString arrayToString(const profiler::ArbitraryValue& _serializedValue, int _index)
 {
     switch (_serializedValue.type())
@@ -92,7 +109,9 @@ static QString arrayToString(const profiler::ArbitraryValue& _serializedValue, i
         }
 
         case profiler::DataType::Char:   return QChar(_serializedValue.toArray<char>  ()->at(_index));
-        case profiler::DataType::Int8:   return QChar(_serializedValue.toArray<int8_t>()->at(_index));
+        // Qt 6.9 dropped QChar's signed char constructor; int8_t is a distinct
+        // type from char, so the cast keeps the pre-6.9 rendering.
+        case profiler::DataType::Int8:   return QChar(static_cast<char>(_serializedValue.toArray<int8_t>()->at(_index)));
         case profiler::DataType::Uint8:  return toString<uint8_t> (_serializedValue, _index);
         case profiler::DataType::Int16:  return toString<int16_t> (_serializedValue, _index);
         case profiler::DataType::Uint16: return toString<uint16_t>(_serializedValue, _index);
@@ -113,7 +132,7 @@ static QString singleValueToString(const profiler::ArbitraryValue& _serializedVa
     {
         case profiler::DataType::Bool:   return _serializedValue.toValue<bool>()->value() ? QStringLiteral("true") : QStringLiteral("false");
         case profiler::DataType::Char:   return QChar(_serializedValue.toValue<char>  ()->value());
-        case profiler::DataType::Int8:   return QChar(_serializedValue.toValue<int8_t>()->value());
+        case profiler::DataType::Int8:   return QChar(static_cast<char>(_serializedValue.toValue<int8_t>()->value()));
         case profiler::DataType::Uint8:  return toString<uint8_t> (_serializedValue);
         case profiler::DataType::Int16:  return toString<int16_t> (_serializedValue);
         case profiler::DataType::Uint16: return toString<uint16_t>(_serializedValue);
@@ -123,7 +142,7 @@ static QString singleValueToString(const profiler::ArbitraryValue& _serializedVa
         case profiler::DataType::Uint64: return toString<uint64_t>(_serializedValue);
         case profiler::DataType::Float:  return toString<float>   (_serializedValue);
         case profiler::DataType::Double: return toString<double>  (_serializedValue);
-        case profiler::DataType::String: return _serializedValue.data();
+        case profiler::DataType::String: return stringValueToString(_serializedValue);
         default: return QStringLiteral("??");
     }
 }
@@ -384,10 +403,16 @@ namespace profiler_gui {
         if (_serializedValue.isArray())
         {
             if (_serializedValue.type() == ::profiler::DataType::String)
-                return _serializedValue.data();
+                return stringValueToString(_serializedValue);
+
+            // The size has to be known before the first element is touched: the
+            // reader accepts an array with a zero-length payload, and element 0
+            // of such an array lies outside the record.
+            const int size = valueArraySize(_serializedValue);
+            if (size < 1)
+                return QStringLiteral("[]");
 
             auto str = QString("[%1").arg(valueString(_serializedValue, 0));
-            const int size = valueArraySize(_serializedValue);
             for (int i = 1; i < size; ++i)
                 str.append(QString(", %1").arg(valueString(_serializedValue, i)));
             str.append(QChar(']'));
@@ -403,10 +428,14 @@ namespace profiler_gui {
         if (_serializedValue.isArray())
         {
             if (_serializedValue.type() == ::profiler::DataType::String)
-                return _serializedValue.data();
+                return stringValueToString(_serializedValue);
+
+            // See valueString(): a zero-length array has no element 0.
+            const int size = valueArraySize(_serializedValue);
+            if (size < 1)
+                return QStringLiteral("[]");
 
             auto str = QString("[%1").arg(valueString(_serializedValue, 0));
-            const int size = valueArraySize(_serializedValue);
             if (size < 7)
             {
                 for (int i = 1; i < size; ++i)
@@ -429,7 +458,11 @@ namespace profiler_gui {
     QString valueString(const ::profiler::ArbitraryValue& _serializedValue, int _index)
     {
         if (_serializedValue.isArray())
+        {
+            if (_index < 0 || _index >= valueArraySize(_serializedValue))
+                return QString();
             return arrayToString(_serializedValue, _index);
+        }
         return singleValueToString(_serializedValue);
     }
 
@@ -459,6 +492,9 @@ namespace profiler_gui {
     {
         if (_serializedValue.isArray())
         {
+            if (_index < 0 || _index >= valueArraySize(_serializedValue))
+                return std::numeric_limits<double>::quiet_NaN();
+
             switch (_serializedValue.type())
             {
                 case ::profiler::DataType::Bool:
@@ -531,73 +567,7 @@ namespace profiler_gui {
 
     profiler::timestamp_t calculateMedian(const DurationsCountMap& durations)
     {
-        if (durations.empty())
-        {
-            return 0;
-        }
-
-        profiler::timestamp_t median = 0;
-
-        size_t total_count = 0;
-        for (auto& kv : durations)
-        {
-            total_count += kv.second.count;
-        }
-
-        if (total_count & 1)
-        {
-            const auto index = total_count >> 1;
-            size_t i = 0;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index)
-                {
-                    continue;
-                }
-
-                median = kv.first;
-                break;
-            }
-        }
-        else
-        {
-            const auto index2 = total_count >> 1;
-            const auto index1 = index2 - 1;
-
-            size_t i = 0;
-            bool i1 = false;
-            for (auto& kv : durations)
-            {
-                const auto count = kv.second.count;
-
-                i += count;
-                if (i < index1)
-                {
-                    continue;
-                }
-
-                if (!i1)
-                {
-                    i1 = true;
-                    median = kv.first;
-                }
-
-                if (i < index2)
-                {
-                    continue;
-                }
-
-                median += kv.first;
-                median >>= 1;
-
-                break;
-            }
-        }
-
-        return median;
+        return profiler::detail::calculateMedian(durations);
     }
 
     //////////////////////////////////////////////////////////////////////////

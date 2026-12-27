@@ -74,6 +74,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -1349,10 +1350,9 @@ void BlocksGraphicsView::onGraphicsScrollbarWheel(qreal _scenePos, int _wheelDel
 
 void BlocksGraphicsView::scrollTo(const GraphicsBlockItem* _item)
 {
-    m_bUpdatingRect = true;
+    const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
     auto vbar = verticalScrollBar();
     vbar->setValue(static_cast<int>(_item->y() + (_item->boundingRect().height() - vbar->pageStep()) * 0.5));
-    m_bUpdatingRect = false;
 }
 
 qreal BlocksGraphicsView::mapToDiagram(qreal x) const
@@ -1385,10 +1385,11 @@ void BlocksGraphicsView::onWheel(qreal _scenePos, int _wheelDelta)
     else
         m_offset = clamp(0., initialPosition - _scenePos / m_scale, m_sceneWidth - m_visibleRegionWidth);
 
-    // Update slider position
-    profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true); // To be sure that updateVisibleSceneRect will not be called by scrollbar change
-    notifyVisibleRegionPosChange();
-    guard.restore();
+    // Defer the scene update while the slider moves.
+    {
+        const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+        notifyVisibleRegionPosChange();
+    }
 
     updateVisibleSceneRect(); // Update scene rect
     updateTimelineStep(m_visibleRegionWidth);
@@ -1667,34 +1668,33 @@ void BlocksGraphicsView::mouseReleaseEvent(QMouseEvent* _event)
 
     if (changedSelectedItem)
     {
-        profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true);
-
-        if (EASY_GLOBALS.selecting_block_changes_thread && selectedBlock != nullptr && EASY_GLOBALS.selected_thread != selectedBlockThread)
         {
-            EASY_GLOBALS.selected_thread = selectedBlockThread;
-
-            emit EASY_GLOBALS.events.lockCharts();
-            emit EASY_GLOBALS.events.selectedThreadChanged(EASY_GLOBALS.selected_thread);
-            emit EASY_GLOBALS.events.unlockCharts();
-        }
-
-        emit EASY_GLOBALS.events.selectedBlockChanged(EASY_GLOBALS.selected_block);
-
-        if (selectedBlock != nullptr && isDoubleClick)
-        {
-            if (!selectedBlock->tree.children.empty())
+            const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+            if (EASY_GLOBALS.selecting_block_changes_thread && selectedBlock != nullptr && EASY_GLOBALS.selected_thread != selectedBlockThread)
             {
-                auto& selected = EASY_GLOBALS.gui_blocks[EASY_GLOBALS.selected_block];
-                selected.expanded = !selected.expanded;
-                emit EASY_GLOBALS.events.itemsExpandStateChanged();
+                EASY_GLOBALS.selected_thread = selectedBlockThread;
+
+                emit EASY_GLOBALS.events.lockCharts();
+                emit EASY_GLOBALS.events.selectedThreadChanged(EASY_GLOBALS.selected_thread);
+                emit EASY_GLOBALS.events.unlockCharts();
             }
-            else if (easyDescriptor(selectedBlock->tree.node->id()).type() == profiler::BlockType::Value)
+
+            emit EASY_GLOBALS.events.selectedBlockChanged(EASY_GLOBALS.selected_block);
+
+            if (selectedBlock != nullptr && isDoubleClick)
             {
-                emit EASY_GLOBALS.events.selectValue(selectedBlockThread, EASY_GLOBALS.selected_block, *selectedBlock->tree.value);
+                if (!selectedBlock->tree.children.empty())
+                {
+                    auto& selected = EASY_GLOBALS.gui_blocks[EASY_GLOBALS.selected_block];
+                    selected.expanded = !selected.expanded;
+                    emit EASY_GLOBALS.events.itemsExpandStateChanged();
+                }
+                else if (easyDescriptor(selectedBlock->tree.node->id()).type() == profiler::BlockType::Value)
+                {
+                    emit EASY_GLOBALS.events.selectValue(selectedBlockThread, EASY_GLOBALS.selected_block, *selectedBlock->tree.value);
+                }
             }
         }
-
-        guard.restore();
 
         if (selectedBlock != nullptr && selectedBlockThread == EASY_GLOBALS.selected_thread)
             m_pScrollbar->setHistogramSource(EASY_GLOBALS.selected_thread, EASY_GLOBALS.selected_block_id);
@@ -1783,10 +1783,11 @@ void BlocksGraphicsView::onZoomSelection()
     // Update slider width for scrollbar
     notifyVisibleRegionSizeChange();
 
-    // Update slider position
-    profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true); // To be sure that updateVisibleSceneRect will not be called by scrollbar change
-    notifyVisibleRegionPosChange();
-    guard.restore();
+    // Defer the scene update while the slider moves.
+    {
+        const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+        notifyVisibleRegionPosChange();
+    }
 
     updateVisibleSceneRect(); // Update scene rect
     updateTimelineStep(m_visibleRegionWidth);
@@ -1938,14 +1939,12 @@ void BlocksGraphicsView::mouseMoveEvent(QMouseEvent* event)
         {
             auto vbar = verticalScrollBar();
 
-            // Block scrollbars from updating scene rect to make it possible to do it only once
-            profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true);
-
-            vbar->setValue(vbar->value() - delta.y());
-            notifyVisibleRegionPosChange(m_offset - delta.x() / m_scale);
-            guard.restore();
-            // Seems like an ugly stub, but QSignalBlocker is also a bad decision
-            // because if scrollbar does not emit valueChanged signal then viewport does not move
+            // The viewport still needs the scrollbar signals.
+            {
+                const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+                vbar->setValue(vbar->value() - delta.y());
+                notifyVisibleRegionPosChange(m_offset - delta.x() / m_scale);
+            }
 
             updateVisibleSceneRect(); // Update scene visible rect only once
 
@@ -2080,10 +2079,11 @@ void BlocksGraphicsView::resizeEvent(QResizeEvent* event)
     const auto deltaWidth = m_visibleSceneRect.width() - previousRect.width();
     m_offset = clamp(0., m_offset - deltaWidth * 0.5 / m_scale, m_sceneWidth - windowWidth);
 
-    // Update slider position
-    profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true); // To be sure that updateVisibleSceneRect will not be called by scrollbar change
-    notifyVisibleRegionPosChange();
-    guard.restore();
+    // Defer the scene update while the slider moves.
+    {
+        const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+        notifyVisibleRegionPosChange();
+    }
 
     repaintScene(); // repaint scene
 }
@@ -2243,12 +2243,11 @@ void BlocksGraphicsView::onFlickerTimeout()
 
         auto vbar = verticalScrollBar();
 
-        profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true); // Block scrollbars from updating scene rect to make it possible to do it only once
-        notifyVisibleRegionPosChange(m_offset - m_flickerSpeedX / m_scale);
-        vbar->setValue(vbar->value() - m_flickerSpeedY);
-        guard.restore();
-        // Seems like an ugly stub, but QSignalBlocker is also a bad decision
-        // because if scrollbar does not emit valueChanged signal then viewport does not move
+        {
+            const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
+            notifyVisibleRegionPosChange(m_offset - m_flickerSpeedX / m_scale);
+            vbar->setValue(vbar->value() - m_flickerSpeedY);
+        }
 
         updateVisibleSceneRect(); // Update scene visible rect only once
         repaintScene(); // repaint scene
@@ -2342,18 +2341,8 @@ void BlocksGraphicsView::onIdleTimeout()
 
             lay->addWidget(new QLabel("Thread:", widget), row, 0, Qt::AlignRight);
 
-            const char* process_name = "";
-            profiler::thread_id_t tid = 0;
-            if (EASY_GLOBALS.version < profiler_gui::V130)
-            {
-                tid = cse->tree.node->id();
-                process_name = cse->tree.node->name();
-            }
-            else
-            {
-                tid = cse->tree.cs->tid();
-                process_name = cse->tree.cs->name();
-            }
+            const auto tid = itemBlock.cs->tid();
+            const auto process_name = itemBlock.cs->name();
 
             auto it = EASY_GLOBALS.profiler_blocks.find(tid);
 
@@ -2374,7 +2363,7 @@ void BlocksGraphicsView::onIdleTimeout()
             lay->addWidget(new QLabel(process_name, widget), row, 1, 1, 2, Qt::AlignLeft);
             ++row;
 
-            const auto duration = itemBlock.node->duration();
+            const auto duration = itemBlock.cs->duration();
             lay->addWidget(new QLabel("Time:", widget), row, 0, Qt::AlignRight);
             lay->addWidget(new QLabel(profiler_gui::timeStringRealNs(EASY_GLOBALS.time_units, duration, 3), widget), row, 1, 1, 2, Qt::AlignLeft);
             ++row;
@@ -2789,7 +2778,7 @@ void BlocksGraphicsView::onSelectedBlockChange(unsigned int _block_index)
 
             m_flickerSpeedX = m_flickerSpeedY = 0;
 
-            const profiler_gui::BoolFlagGuard guard(m_bUpdatingRect, true);
+            const QScopedValueRollback<bool> guard(m_bUpdatingRect, true);
             verticalScrollBar()->setValue(static_cast<int>(thread_item->levelY(guiblock.graphics_item_level) - m_visibleSceneRect.height() * 0.5));
             notifyVisibleRegionPosChange(item.left() + (item.width() - m_visibleRegionWidth) * 0.5);
 

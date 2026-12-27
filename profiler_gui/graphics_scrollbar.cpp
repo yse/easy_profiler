@@ -559,7 +559,7 @@ void GraphicsHistogramItem::setSource(profiler::thread_id_t _thread_id, const pr
                     const auto duration = block.node->duration();
 
                     ++totalCount;
-                    ++durations[duration].count;
+                    ++durations[duration];
                     m_avgDuration += duration;
 
                     const auto w = item.width();
@@ -749,7 +749,7 @@ void GraphicsHistogramItem::setSource(profiler::thread_id_t _thread_id, profiler
                             m_minValue = w;
 
                         ++totalCount;
-                        ++durations[w].count;
+                        ++durations[w];
                         m_blockTotalDuraion += w;
                     }
 
@@ -784,7 +784,7 @@ void GraphicsHistogramItem::setSource(profiler::thread_id_t _thread_id, profiler
                                     m_minValue = w;
 
                                 ++totalCount;
-                                ++durations[w].count;
+                                ++durations[w];
                                 m_blockTotalDuraion += w;
                             }
 
@@ -1210,7 +1210,7 @@ void GraphicsHistogramItem::updateImageAsync(QRectF _boundingRect, HistRegime _r
                 const auto duration = easyBlock(it->block).tree.node->duration();
                 m_workerAvgDuration += duration;
                 ++totalCount;
-                ++durations[duration].count;
+                ++durations[duration];
             }
 
             auto maxItemWidth = it->width();
@@ -1274,7 +1274,7 @@ void GraphicsHistogramItem::updateImageAsync(QRectF _boundingRect, HistRegime _r
                         const auto duration = easyBlock(it2->block).tree.node->duration();
                         m_workerAvgDuration += duration;
                         ++totalCount;
-                        ++durations[duration].count;
+                        ++durations[duration];
                     }
                 }
 
@@ -1422,7 +1422,7 @@ void GraphicsHistogramItem::updateImageAsync(QRectF _boundingRect, HistRegime _r
                 const auto duration = item->duration();
                 m_workerAvgDuration += duration;
                 ++totalCount;
-                ++durations[duration].count;
+                ++durations[duration];
             }
 
             const qreal duration = item->duration() * 1e-3;
@@ -1489,7 +1489,7 @@ void GraphicsHistogramItem::updateImageAsync(QRectF _boundingRect, HistRegime _r
                         const auto duration = easyBlock(*it2).tree.node->duration();
                         m_workerAvgDuration += duration;
                         ++totalCount;
-                        ++durations[duration].count;
+                        ++durations[duration];
                     }
                 }
 
