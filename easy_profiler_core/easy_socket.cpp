@@ -41,7 +41,6 @@ limitations under the License.
 
 #include <easy/easy_socket.h>
 #include <string.h>
-#include <thread>
 #include <limits>
 #if defined(__QNX__)
 # include <sys/time.h>
@@ -55,7 +54,9 @@ limitations under the License.
 #  undef max
 # endif
 #else
+# include <chrono>
 # include <errno.h>
+# include <poll.h>
 # include <sys/ioctl.h>
 #endif
 
@@ -77,7 +78,6 @@ const int SOCK_RESET = ECONNRESET;
 const int SOCK_REFUSED = ECONNREFUSED;
 const int SOCK_IN_PROGRESS = EINPROGRESS;
 const int SOCK_ALREADY_IN_PROGRESS = EALREADY;
-const int SOCK_IS_CONNECTED = EISCONN;
 const int SOCK_BROKEN_PIPE = EPIPE;
 const int SOCK_ENOENT = ENOENT;
 const int SOCK_LISTENER_ADDRESS_OPTION = SO_REUSEADDR;
@@ -441,56 +441,59 @@ bool EasySocket::setAddress(const char* address, uint16_t port)
     return true;
 }
 
+#if !defined(_WIN32)
+static int connectNonBlocking(int socket, const sockaddr_in& address)
+{
+    if (::connect(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
+        return 0;
+    if (errno != EINPROGRESS && errno != EALREADY && errno != EISCONN)
+        return -1;
+
+    // A second connect() can report EISCONN even when the pending connection
+    // was refused. Wait for completion and read the actual result from SO_ERROR.
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + seconds(1);
+    pollfd fd = {socket, POLLOUT, 0};
+    for (;;)
+    {
+        const auto remaining = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        const int ready = remaining > 0 ? ::poll(&fd, 1, static_cast<int>(remaining)) : 0;
+        if (ready > 0)
+            break;
+        if (ready == 0)
+            errno = ETIMEDOUT;
+        if (errno != EINTR)
+            return -1;
+    }
+
+    int error = 0;
+    socklen_t size = sizeof(error);
+    if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &size) != 0)
+        return -1;
+    if (error == 0 && (fd.revents & POLLOUT) != 0)
+        return 0;
+    errno = error != 0 ? error : ECONNABORTED;
+    return -1;
+}
+#endif
+
 int EasySocket::connect()
 {
     if (!m_hasServerAddress || !checkSocket(m_socket))
         return -1;
 
-    int res = 0;
-    //TODO: more intelligence
 #if !defined(_WIN32)
     setBlocking(m_socket, false);
-
-    const int sleepMs = 20;
-    const int waitSec = 1;
-    const int waitMs = waitSec * 1000 / sleepMs;
-
-    for (int counter = 0; counter++ < waitMs;)
-    {
-        res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
-
-        // BSD sockets answer the retry of a non-blocking connect that has
-        // completed in the meantime with EISCONN; Linux returns 0 instead.
-        if (res == -1 && errno == SOCK_IS_CONNECTED)
-            res = 0;
-
-        checkResult(res);
-        if (res == 0)
-        {
-            break;
-        }
-
-        if (m_state == ConnectionState::Connecting)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-            continue;
-        }
-
-        if (isDisconnected())
-        {
-            break;
-        }
-    }
-
-    if (res != 0 && m_state == ConnectionState::Connecting)
-        m_state = ConnectionState::Disconnected;
-
+    const int res = connectNonBlocking(m_socket, m_serverAddress);
+    const int error = errno;
     setBlocking(m_socket, true);
+    if (res != 0)
+        errno = error;
 #else
-    res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
-    checkResult(res);
+    const int res = ::connect(m_socket, (struct sockaddr*)&m_serverAddress, sizeof(m_serverAddress));
 #endif
 
+    m_state = res == 0 ? ConnectionState::Connected : ConnectionState::Disconnected;
     if (res == 0)
     {
         struct timeval tv;

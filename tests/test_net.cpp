@@ -254,7 +254,15 @@ TEST_CASE("A refused connection leaves the socket disconnected", "[net][socket]"
 
     EasySocket socket;
     REQUIRE(socket.setAddress("127.0.0.1", port));
-    REQUIRE(socket.connect() < 0);
+    const int result = socket.connect();
+#ifdef _WIN32
+    const int error = WSAGetLastError();
+    REQUIRE(error == WSAECONNREFUSED);
+#else
+    const int error = errno;
+    REQUIRE(error == ECONNREFUSED);
+#endif
+    REQUIRE(result < 0);
     REQUIRE(socket.state() == EasySocket::ConnectionState::Disconnected);
     REQUIRE(socket.isDisconnected());
 }
